@@ -518,6 +518,7 @@ impl App {
             match self.transport.as_str() {
                 "adb" | "hdc" => {
                     self.app_picker(ui);
+                    self.wifi_buttons(ui);
                 }
                 "ios" => self.process_picker(ui),
                 "flutter" => {

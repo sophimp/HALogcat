@@ -1,5 +1,6 @@
 mod completion;
 mod device;
+mod wifi;
 mod workspace;
 use crate::capture_session::{CaptureSession, Event as CaptureEvent, StartError, StartOptions};
 use crate::config::{self, parse_color, Config};
@@ -124,6 +125,7 @@ pub struct App {
     compact_override: Option<bool>,
     show_filters: bool,
     device: device::Device,
+    wifi: wifi::Wifi,
     completion: bool,
     cache_divisor: u64,
     others: Vec<PathBuf>,
@@ -573,6 +575,7 @@ impl App {
             compact_override: None,
             show_filters: true,
             device: device::Device::default(),
+            wifi: Default::default(),
             completion: false,
             cache_divisor: 1,
             others: Vec::new(),
@@ -1290,6 +1293,9 @@ impl App {
             self.status = missing_transport_error(&self.transport);
             return;
         };
+        if self.wifi.busy() {
+            return;
+        }
         let target = self.online_target();
         if matches!(self.transport.as_str(), "ios" | "flutter") && target.is_none() {
             self.status = if !self.devices.is_empty() {
@@ -1503,6 +1509,7 @@ impl App {
         self.paged = None;
         let transport_changed = self.transport != transport;
         if switching {
+            self.wifi = Default::default();
             self.ui.flutter = None;
             self.clear_app_selection();
             let target = remembered.map(|(_, d)| d).unwrap_or_default();
@@ -3100,6 +3107,7 @@ impl App {
         self.poll_save_result();
 
         self.poll_device_refresh();
+        self.poll_wifi();
         self.poll_tools();
         self.poll_paged();
 
@@ -3214,6 +3222,7 @@ impl App {
         self.ui_indicator(ui);
         self.ui_table(ui);
         self.tool_windows(&ctx);
+        self.wifi_window(&ctx);
         // Column picker popup (Excel-style) — an Area, shown on the context.
         self.render_picker(&ctx);
         self.ui_about(&ctx);
@@ -3836,6 +3845,9 @@ impl App {
                     ui.colored_label(Color32::RED, error);
                 }
                 toolbar_group(ui, "capture_platform", 218.0, |ui| {
+                    if self.wifi.busy() {
+                        ui.disable();
+                    }
                     let mut selected = self.cfg.view.platform.clone();
                     let platform_name = |name: &str| {
                         self.cfg
@@ -3923,7 +3935,7 @@ impl App {
                     }
                 });
                 toolbar_group(ui, "capture_device", 240.0, |ui| {
-                    if running {
+                    if running || self.wifi.busy() {
                         ui.disable();
                     }
                     ui.label(tr!("device"));
@@ -6538,6 +6550,7 @@ mod ui_tests {
                     "narrow-dark.png",
                     "split.png",
                     "flutter-ios.png",
+                    "wifi.png",
                 ];
                 if self.saved.swap(false, Ordering::Acquire) {
                     self.stage += 1;
@@ -6615,6 +6628,14 @@ mod ui_tests {
                             drop(m);
                             tab.notify_filter();
                         }
+                    }
+                    if self.stage == 5 {
+                        self.app.toggle_split();
+                        let tab = &mut self.app.tabs[0];
+                        tab.selected_device = "USB123".into();
+                        tab.devices = vec![tab.selected_device.clone()];
+                        tab.wifi.open = true;
+                        self.app.select(0);
                     }
                     tune_table_visuals(&ctx);
                     let size = if self.stage == 2 {

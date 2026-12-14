@@ -583,11 +583,38 @@ fn bounded_command(
     args: &[String],
     (timeout, max_output): (std::time::Duration, usize),
 ) -> Result<String> {
+    bounded_input(config, override_path, args, (timeout, max_output), None)
+}
+
+/// Host-side connector commands. Pass the pairing PIN only on stdin, never as
+/// an argument (visible to other processes and included in command errors).
+pub fn host_output(config: &TransportConfig, args: &[&str], pin: Option<&str>) -> Result<String> {
+    let argv: Vec<_> = args.iter().map(|s| s.to_string()).collect();
+    let result = bounded_input(config, None, &argv, device_list_limits(), pin);
+    if let Some(pin) = pin {
+        return result
+            .map(|s| s.replace(pin, "******"))
+            .map_err(|error| anyhow!("{}", error.to_string().replace(pin, "******")));
+    }
+    result
+}
+
+fn bounded_input(
+    config: &TransportConfig,
+    override_path: Option<&str>,
+    args: &[String],
+    (timeout, max_output): (std::time::Duration, usize),
+    pin: Option<&str>,
+) -> Result<String> {
     let bin = config.bin.clone();
     let mut command = transport_command(config, override_path)?;
     command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if pin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = command
@@ -595,6 +622,14 @@ fn bounded_command(
         .map_err(|e| anyhow!("failed to spawn {bin}: {e} (is {bin} on PATH?)"))?;
     let mut guard = ChildGuard::new(child);
     let child = guard.get();
+    if let Some(pin) = pin {
+        use std::io::Write;
+        let mut input = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("Missing pairing input"))?;
+        writeln!(input, "{pin}")?;
+    }
     let mut stdout = child
         .stdout
         .take()

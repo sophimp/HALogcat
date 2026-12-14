@@ -242,6 +242,8 @@ pub struct App {
 }
 
 pub struct UiState {
+    flutter: Option<bool>,
+    ios_process: Option<String>,
     bindings: crate::query::Bindings,
     query_text: String,
     query: Option<crate::query::Query>,
@@ -328,6 +330,8 @@ impl UiState {
         let parsed = crate::query::Query::compile(&cfg.filters.query);
         Self {
             bindings: Default::default(),
+            flutter: None,
+            ios_process: None,
             query_text: cfg.filters.query.clone(),
             query_error: parsed.as_ref().err().cloned(),
             query: parsed.ok().flatten(),
@@ -425,9 +429,9 @@ impl UiState {
 
     fn to_filter_spec(&self) -> FilterSpec {
         FilterSpec {
+            flutter: self.flutter,
+            process: self.ios_process.clone(),
             query: self.query.clone(),
-            flutter: None,
-            process: None,
             allowed_levels: self.allowed_levels,
             allowed_pids: self.allowed_pids.clone(),
             allowed_tids: self.allowed_tids.clone(),
@@ -1287,6 +1291,16 @@ impl App {
             return;
         };
         let target = self.online_target();
+        if matches!(self.transport.as_str(), "ios" | "flutter") && target.is_none() {
+            self.status = if !self.devices.is_empty() {
+                tr!("pick_target")
+            } else if self.transport == "ios" {
+                tr!("ios_setup")
+            } else {
+                tr!("flutter_setup")
+            };
+            return;
+        }
         if let Some((_, serial)) = target {
             self.selected_device = serial;
         }
@@ -1412,6 +1426,7 @@ impl App {
     /// reloading the same file (truncation/rotation) and adb Run/Restart do not —
     /// those keep watching the same data, so the values stay relevant.
     fn reset_column_filters(&mut self) {
+        self.ui.ios_process = None;
         self.ui.allowed_pids = None;
         self.ui.allowed_tids = None;
         self.ui.allowed_tags = None;
@@ -1488,6 +1503,7 @@ impl App {
         self.paged = None;
         let transport_changed = self.transport != transport;
         if switching {
+            self.ui.flutter = None;
             self.clear_app_selection();
             let target = remembered.map(|(_, d)| d).unwrap_or_default();
             self.cfg.device.selections.insert(
@@ -3872,7 +3888,12 @@ impl App {
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or(&bin);
-                    ui.label(short).on_hover_text(&bin);
+                    let hint = match self.transport.as_str() {
+                        "ios" => tr!("ios_setup"),
+                        "flutter" => tr!("flutter_setup"),
+                        _ => bin.clone(),
+                    };
+                    ui.label(short).on_hover_text(hint);
                 });
                 let running = self.capture.status().running;
                 ui.separator();
@@ -6422,6 +6443,39 @@ mod ui_tests {
     }
 
     #[test]
+    fn flutter_toggle_keeps_native_rows_and_combines_with_query() {
+        let mut h = harness();
+        h.step();
+        let app = h.state_mut();
+        app.ui.query_text = "level:ERROR".into();
+        app.ui.apply_query(&mut app.cfg.filters.history);
+        let lines = [
+            "E flutter: failure",
+            "I flutter: hello",
+            "E AndroidRuntime: error",
+        ];
+        for message in lines {
+            app.model.write_recover().append(
+                crate::parser::parse_line(format!("12-14 15:42:00.000 1234 5678 {message}")).0,
+            );
+        }
+        app.notify_filter();
+        h.step();
+        for (button, expected) in [
+            ("Flutter".to_owned(), vec![0]),
+            ("Native".to_owned(), vec![2]),
+            (tr!("mode_all"), vec![0, 2]),
+        ] {
+            h.get_by_label(&button).click();
+            h.step();
+            super::tests::wait_until(|| h.state().model.read_recover().filtered == expected);
+            assert_eq!(h.state().model.read_recover().entries.len(), 3);
+            assert_eq!(h.state().ui.active_query(), "level:ERROR");
+            h.step();
+        }
+    }
+
+    #[test]
     fn compact_filters_preserve_highlight_selection_and_wrap_at_narrow_width() {
         let mut h = harness();
         h.run();
@@ -6483,6 +6537,7 @@ mod ui_tests {
                     "wide-light.png",
                     "narrow-dark.png",
                     "split.png",
+                    "flutter-ios.png",
                 ];
                 if self.saved.swap(false, Ordering::Acquire) {
                     self.stage += 1;
@@ -6507,6 +6562,59 @@ mod ui_tests {
                             m.append(row);
                         }
                         m.filtered = (0..32).collect();
+                    }
+                    if self.stage == 4 {
+                        let left = &mut self.app.tabs[0];
+                        left.clear();
+                        left.ui.flutter = Some(true);
+                        left.ui.highlight = "TimeoutException".into();
+                        left.notify_filter();
+                        let right = &mut self.app.tabs[1];
+                        // Install the fixture parser directly. Do not probe external tools.
+                        right.clear();
+                        right.cfg.view.platform = "ios".into();
+                        right.selected_cmd = "--no-colors -x".into();
+                        right.transport = "ios".into();
+                        right.selected_device = "iPhone 16".into();
+                        right.devices = vec![right.selected_device.clone()];
+                        let parser = crate::platform::Parser::compile(
+                            &right.cfg.platforms,
+                            "ios",
+                            &right.selected_cmd,
+                        )
+                        .unwrap();
+                        right.capture.reparse(&right.model, parser).unwrap();
+                        for (side, tab) in self.app.tabs.iter_mut().enumerate() {
+                            let parser = tab.model.parser();
+                            let mut m = tab.model.write_recover();
+                            for i in 0..36 {
+                                let (level, msg) = match i % 9 {
+                                    0 => ("I", "HomePage.build · 16 ms"),
+                                    1 => ("I", "GET /v1/feed"),
+                                    2 => ("E", "Unhandled Exception: TimeoutException after 3s"),
+                                    3 => ("E", "#0  FeedClient.load (package:demo/api.dart:85:11)"),
+                                    4 => {
+                                        ("E", "#1  HomePage.refresh (package:demo/home.dart:32:7)")
+                                    }
+                                    5 => ("I", "Retry 1 of 3"),
+                                    6 => ("I", "HTTP 200 · 214 ms"),
+                                    7 => ("I", "Rendered 24 items"),
+                                    _ => ("I", "Sync completed"),
+                                };
+                                let line = if side == 0 {
+                                    format!(
+                                        "12-14 15:42:00.{i:03} 3412 3608 {level} flutter: {msg}"
+                                    )
+                                } else if i % 9 == 2 {
+                                    format!("Dec 14 15:42:00.{i:03} Runner(Network)[1204] <Error>: Request timed out")
+                                } else {
+                                    format!("Dec 14 15:42:00.{i:03} Runner(Flutter)[1204] <Notice>: flutter: {msg}")
+                                };
+                                m.append(parser.parse(line, LogFormat::Unknown).0);
+                            }
+                            drop(m);
+                            tab.notify_filter();
+                        }
                     }
                     tune_table_visuals(&ctx);
                     let size = if self.stage == 2 {

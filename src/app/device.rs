@@ -167,6 +167,12 @@ impl App {
         let mut dirty = false;
         let live = self.capture.status().running;
         if target != self.device.target {
+            if self.device.target.is_some()
+                && self.model.read_recover().file_path.is_none()
+                && self.ui.ios_process.take().is_some()
+            {
+                dirty = true;
+            }
             self.device = Device {
                 target,
                 armed: live && self.device.armed,
@@ -361,6 +367,54 @@ impl App {
         }
     }
 
+    fn process_picker(&mut self, ui: &mut egui::Ui) {
+        let before = self.ui.ios_process.clone();
+        egui::ComboBox::from_id_salt("ios_process")
+            .selected_text(before.clone().unwrap_or_else(|| tr!("all_processes")))
+            .width(156.)
+            .show_ui(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.device.search)
+                        .hint_text(tr!("process_search")),
+                );
+                if ui
+                    .selectable_value(&mut self.ui.ios_process, None, tr!("all_processes"))
+                    .clicked()
+                {
+                    ui.close();
+                }
+                let model = self.model.read_recover();
+                let search = self.device.search.to_lowercase();
+                let processes: BTreeSet<_> = model
+                    .entries
+                    .iter()
+                    .rev()
+                    .take(10000)
+                    .map(|e| e.field("process"))
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                egui::ScrollArea::vertical()
+                    .max_height(260.)
+                    .show(ui, |ui| {
+                        for name in processes {
+                            if (search.is_empty() || name.to_lowercase().contains(&search))
+                                && ui
+                                    .selectable_label(before.as_deref() == Some(name), name)
+                                    .clicked()
+                            {
+                                self.ui.ios_process = Some(name.into());
+                                ui.close();
+                            }
+                        }
+                    });
+            })
+            .response
+            .on_hover_text(tr!("process_hint"));
+        if self.ui.ios_process != before {
+            self.notify_filter();
+        }
+    }
+
     fn app_picker(&mut self, ui: &mut egui::Ui) {
         let mut action = None;
         let mut change = None;
@@ -461,7 +515,30 @@ impl App {
         let mut stack = None;
         let running = self.capture.status().running;
         ui.horizontal_wrapped(|ui| {
-            if matches!(self.transport.as_str(), "adb" | "hdc") { self.app_picker(ui); }
+            match self.transport.as_str() {
+                "adb" | "hdc" => {
+                    self.app_picker(ui);
+                }
+                "ios" => self.process_picker(ui),
+                "flutter" => {
+                    ui.weak(tr!("sdk_source"));
+                }
+                _ => {}
+            }
+            if matches!(self.transport.as_str(), "adb" | "ios" | "hdc") {
+                let before = self.ui.flutter;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    ui.selectable_value(&mut self.ui.flutter, None, tr!("mode_all"));
+                    ui.selectable_value(&mut self.ui.flutter, Some(false), "Native");
+                    ui.selectable_value(&mut self.ui.flutter, Some(true), "Flutter");
+                })
+                .response
+                .on_hover_text(tr!("mode_hint"));
+                if before != self.ui.flutter {
+                    self.notify_filter();
+                }
+            }
             if ui.button("↑").on_hover_text(tr!("prev_stack")).clicked() {
                 stack = Some(false);
             }

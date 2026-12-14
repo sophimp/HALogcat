@@ -429,6 +429,76 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Builds temporary mock command-line tools with rustc, no SDK or hardware required."]
+    fn mobile_connector_smoke_test() {
+        let base = std::env::temp_dir().join(format!(
+            "halogcat mobile {} {}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
+        ));
+        std::fs::create_dir(&base).unwrap();
+        let tool = |name: &str| base.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        let syslog = tool("idevicesyslog");
+        assert!(std::process::Command::new("rustc")
+            .args(["--edition=2021", "tests/fixtures/mobile_connector.rs", "-o"])
+            .arg(&syslog)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::copy(&syslog, tool("idevice_id")).unwrap();
+        std::fs::copy(&syslog, tool("flutter")).unwrap();
+        let mut a = App::new_for_test(&egui::Context::default());
+        a.recording_directory_override = Some(base.clone());
+        for (platform, connector) in [("ios", "ios"), ("sdk_flutter", "flutter")] {
+            let config = a.cfg.transports.get_mut(connector).unwrap();
+            config.bin = tool(&config.bin).to_string_lossy().into_owned();
+            #[cfg(windows)]
+            if connector == "flutter" {
+                let batch = base.join("flutter.bat");
+                std::fs::write(&batch, "@echo off\r\n\"%~dp0flutter.exe\" %*\r\n").unwrap();
+                config.bin = batch.to_string_lossy().into_owned();
+            }
+            config.list_bin = config
+                .list_bin
+                .as_ref()
+                .map(|bin| tool(bin).to_string_lossy().into_owned());
+            a.select_platform(platform.into()).unwrap();
+            super::super::tests::wait_until(|| {
+                a.poll_device_refresh();
+                a.device_refresh.is_none()
+            });
+            assert_eq!(a.devices, ["AA-001", "BB-002"], "{}", a.status);
+            a.run_session();
+            assert!(!a.capture.status().running);
+            a.selected_device = "BB-002".into();
+            a.poll_tools();
+            a.run_session();
+            assert!(a.capture.status().running, "{}", a.status);
+            super::super::tests::wait_until(|| {
+                a.poll_recording();
+                a.capture.close_state().finished && a.model.read_recover().entries.len() == 2
+            });
+            assert!(a.capture.close_state().error.is_none(), "{}", a.status);
+            let raw = std::fs::read_to_string(a.capture.status().path.unwrap()).unwrap();
+            assert!(raw.contains("other"));
+            a.ui.query_text = "framework:flutter".into();
+            a.ui.apply_query(&mut a.cfg.filters.history);
+            if connector == "ios" {
+                a.ui.ios_process = Some("Runner".into());
+            }
+            let snap = a.capture.export_snapshot(a.ui.to_filter_spec()).unwrap();
+            let output = base.join(format!("{connector}.txt"));
+            assert_eq!(snap.export(&output).unwrap(), 1);
+            assert_eq!(
+                std::fs::read_to_string(output).unwrap().trim(),
+                raw.lines().next().unwrap()
+            );
+        }
+        drop(a);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     #[ignore = "Requires both connectors. Captures 80 rows per target to temporary test files."]
     fn simultaneous_device_captures_pause_and_drain() {
         let ctx = egui::Context::default();

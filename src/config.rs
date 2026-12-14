@@ -38,6 +38,12 @@ impl Default for RecordingConfig {
     }
 }
 
+/// Portable mode is opt-in and relative to the executable, never the shell's cwd.
+pub(crate) fn portable_root() -> Option<PathBuf> {
+    let root = std::env::current_exe().ok()?.parent()?.to_owned();
+    root.join("portable.flag").is_file().then_some(root)
+}
+
 /// Where raw captures are written.
 ///
 /// A per-user data directory, not the process working directory: launched from a
@@ -45,6 +51,9 @@ impl Default for RecordingConfig {
 /// not writable), which made recording fail outright, and launching from
 /// different shells scattered the recordings across directories.
 pub fn recordings_dir() -> Option<PathBuf> {
+    if let Some(root) = portable_root() {
+        return Some(root.join("data/logs"));
+    }
     Some(
         ProjectDirs::from("", "", "halogcat")?
             .data_local_dir()
@@ -299,6 +308,9 @@ pub struct RecentConfig {
 /// Root config directory. Linux: `~/.config/halogcat/`, Windows:
 /// `%APPDATA%/halogcat/config/`, macOS: `~/Library/Application Support/halogcat/`.
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(root) = portable_root() {
+        return Some(root.join("data/config"));
+    }
     let dirs = ProjectDirs::from("", "", "halogcat")?;
     Some(dirs.config_dir().to_path_buf())
 }

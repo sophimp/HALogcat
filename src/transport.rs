@@ -296,6 +296,21 @@ pub fn binary_path(
         }
         return Ok(path);
     }
+    #[cfg(windows)]
+    if matches!(config.bin.as_str(), "adb" | "hdc") {
+        if let Some(root) =
+            crate::config::portable_root().filter(|root| root.join("tools").is_dir())
+        {
+            let tool = root
+                .join("tools")
+                .join(&config.bin)
+                .join(format!("{}.exe", config.bin));
+            if !tool.is_file() {
+                return Err(anyhow!("Missing portable tool: {}", tool.display()));
+            }
+            return Ok(tool);
+        }
+    }
     // Preserve the Android Studio discovery behavior for the bundled adb
     // connector. Custom binaries remain entirely configuration-driven.
     #[cfg(target_os = "windows")]

@@ -9,6 +9,12 @@ HALogcat is a desktop viewer and filter for device logs, written in Rust with eg
 
 Based on [LogFilter](https://github.com/laomou/LogFilter) under Apache-2.0. HALogcat stores settings and recordings in its own directories.
 
+## Portable Windows x64 packages
+
+Extract the entire ZIP to a writable folder. Keep `portable.flag` beside the EXE. Configuration and recordings live under `data/config` and `data/logs`. Share the clean ZIP, never your used data folder. The full package includes ADB and HDC and their notices. Check distribution rights before sharing SDK binaries. USB drivers and device authorization are still required.
+
+Build with Rust MSVC and Visual Studio C++ tools using `.\scripts\package-portable.ps1`. Supply `-AdbPath` and `-HdcPath` to override PATH discovery, or use `-NoTools` for Lite. ZIP files and SHA-256 checksums are written to `target/dist`.
+
 ## Quick start
 
 Select a source from the platform menu, a connected device and a command, then click **Run**. Make sure the selected tool is on PATH or set its connector's `bin`. Stop capture before switching platforms. Each platform remembers its device and command. Use **Ctrl+T** (macOS **Cmd+T**) or split the view to run independent captures side by side. Splitting Android opens HarmonyOS by default. Other sources open Android in the second pane. Pause freezes the preview while recording continues. Optional reconnect checks the original serial and starts a new recording, which may repeat buffered lines.

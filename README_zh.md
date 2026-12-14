@@ -9,6 +9,24 @@ HALogcat 是一款用 Rust 和 egui 开发的桌面端日志查看与过滤工�
 
 本项目基于 [LogFilter](https://github.com/laomou/LogFilter) 开发，沿用 Apache-2.0 许可。HALogcat 独立保存配置和录制文件。
 
+## Windows x64 便携版
+
+请完整解压到可写目录，保留 `portable.flag`，双击 `HALogcat.exe`。完整版从同目录的 `tools/adb` 和 `tools/hdc` 加载工具。Lite 版不带设备工具，使用已安装的工具或手动指定路径。两版均静态链接应用的 MSVC 运行库。连接真机仍需要电脑已安装适用的 USB 驱动，手机已授权。
+
+HALogcat 配置位于 `data/config`，原始日志位于 `data/logs`。ADB 和 HDC 自己的服务及授权仍由系统用户环境管理。分享时使用原始 ZIP，避免泄露个人设置或日志。对外分发含 SDK 二进制的版本前需确认相应许可，工具附带的 NOTICE 文件位于各自目录。
+
+### 重新打包
+
+在 Windows 上安装 Rust MSVC 和 Visual Studio C++ 构建工具，在仓库根目录执行以下任一命令。默认从 PATH 查找 adb 和 hdc。可传入包含配套 DLL 与 NOTICE.txt 的原始 SDK 工具目录。
+
+```powershell
+.\scripts\package-portable.ps1
+.\scripts\package-portable.ps1 -AdbPath 'D:\Android\sdk\platform-tools' -HdcPath 'D:\harmony-os\sdk\default\openharmony\toolchains'
+.\scripts\package-portable.ps1 -NoTools
+```
+
+输出在 `target/dist`，含 ZIP 和 SHA-256 校验文件。iOS 和 Flutter SDK 工具需另行安装。
+
 ## 快速上手
 
 1. 只安装所需的工具。将可执行文件加入 PATH，或在配置文件中填写路径。Android 使用 `adb`，HarmonyOS 使用 `hdc`，iOS 和 Flutter 见下表。

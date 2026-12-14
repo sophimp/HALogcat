@@ -198,8 +198,20 @@ impl LogView {
             self.refilter();
         }
     }
+    /// Rebalance an existing cache when another device starts streaming.
+    pub fn trim_preview(&self, budget: u64) -> bool {
+        let mut model = self.inner.model.write_recover();
+        if model.estimated_bytes <= budget {
+            return false;
+        }
+        let evicted = model.evict_to(budget * 3 / 4) > 0;
+        if evicted {
+            self.refilter();
+        }
+        evicted
+    }
+
     /// Append already-parsed disk-preview rows, evicting old rows in bounded chunks.
-    /// The returned eviction flag invalidates UI row selections, not filter state.
     pub fn append_preview(&self, epoch: u64, entries: Vec<LogEntry>, budget: u64) -> PreviewUpdate {
         let mut model = self.inner.model.write_recover();
         let mut result = PreviewUpdate {
@@ -390,7 +402,10 @@ impl LogView {
                         || source_generation != last_source_generation;
                     let start = if full { 0 } else { processed_len };
 
-                    let cap = if full {
+                    let passthrough = spec.is_passthrough();
+                    let cap = if passthrough {
+                        entries_len - start
+                    } else if full {
                         entries_len / 4
                     } else {
                         (entries_len - start) / 2 + 1
@@ -402,6 +417,10 @@ impl LogView {
                     // writers (ingest/clear) and checking abort between chunks.
                     const CHUNK: usize = 4096;
                     let mut i = start;
+                    if passthrough {
+                        out.extend(start as u32..entries_len as u32);
+                        i = entries_len;
+                    }
                     while i < entries_len {
                         // Abort only on a *spec* change; data growth is picked up by
                         // the next wake continuing from `processed_len`.
@@ -749,6 +768,47 @@ mod tests {
         assert!(matches!(end, ExportEnd::Complete));
         assert_eq!(written, 1);
         assert_eq!(text, "drop\n");
+    }
+
+    #[test]
+    #[ignore = "Manual throughput and bounded preview check. Run with --release."]
+    fn measure_logcat_throughput() {
+        let parser = crate::platform::Parser::compile(
+            &crate::parser::default_platforms(),
+            "android",
+            "logcat -v threadtime",
+        )
+        .unwrap();
+        let query =
+            crate::query::Query::compile("(tag:Network | tag:OkHttp) & level:WARN -message:noise")
+                .unwrap()
+                .unwrap();
+        let (view, _tx) = view(64 << 20);
+        let budget = 8 << 20;
+        let start = std::time::Instant::now();
+        let mut hits = 0;
+        let n = 200_000;
+        for base in (0..n).step_by(500) {
+            let batch = (base..base + 500)
+                .map(|i| {
+                    let level = if i % 2 == 0 { "E" } else { "I" };
+                    let line = format!(
+                        "12-05 10:30:00.123 1234 5678 {level} Network: Request {i} timed out"
+                    );
+                    let e = parser.parse(line, crate::model::LogFormat::Unknown).0;
+                    hits += usize::from(query.matches(&e));
+                    e
+                })
+                .collect();
+            assert!(view.append_preview(0, batch, budget).accepted);
+            assert!(view.read_recover().estimated_bytes <= budget);
+        }
+        let secs = start.elapsed().as_secs_f64();
+        assert_eq!(hits, n / 2);
+        assert!(view.read_recover().first_line > 0);
+        assert!(view.trim_preview(budget / 2));
+        assert!(view.read_recover().estimated_bytes <= budget / 2);
+        println!("{n} synthetic lines in {secs:.3}s, {:.0} lines/s, {hits} matched, preview stayed under 8 MiB",n as f64 / secs);
     }
 
     #[test]

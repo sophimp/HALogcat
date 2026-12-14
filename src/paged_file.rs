@@ -1589,6 +1589,27 @@ mod tests {
     }
 
     #[test]
+    fn logcat_query_filters_paged_export() {
+        let path = file(0);
+        let destination = path.with_extension("query-results");
+        let error = b"01-01 00:00:00.000  1  2 E Api: network\r\n";
+        let mut data = error.to_vec();
+        data.extend_from_slice(b"01-01 00:00:00.001  1  2 I Api: network\n");
+        data.extend_from_slice(b"01-01 00:00:00.002  1  2 E Api: noise\n");
+        std::fs::write(&path, data).unwrap();
+        let spec = FilterSpec {
+            query: crate::query::Query::compile("level:WARN tag:api -message:noise").unwrap(),
+            ..Default::default()
+        };
+        let index = build_index(&path, 6 * 1024 * 1024, Notify::default()).unwrap();
+        wait(&index);
+        assert_eq!(export_filtered(&index, &destination, &spec).unwrap(), 1);
+        assert_eq!(std::fs::read(&destination).unwrap(), error);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(destination).unwrap();
+    }
+
+    #[test]
     fn filtered_export_scans_rows_outside_the_loaded_page() {
         let path = file(CHECKPOINT_ROWS as usize + 25);
         let destination = path.with_extension("filtered");

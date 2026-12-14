@@ -18,6 +18,7 @@ mod paged_document;
 mod paged_file;
 mod parser;
 mod platform;
+mod query;
 mod recording;
 mod transport;
 

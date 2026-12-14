@@ -360,6 +360,9 @@ impl UiState {
 
     fn to_filter_spec(&self) -> FilterSpec {
         FilterSpec {
+            query: None,
+            flutter: None,
+            process: None,
             allowed_levels: self.allowed_levels,
             allowed_pids: self.allowed_pids.clone(),
             allowed_tids: self.allowed_tids.clone(),

@@ -4,6 +4,10 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FilterSpec {
+    /// None keeps both framework and native rows.
+    pub flutter: Option<bool>,
+    pub process: Option<String>,
+    pub query: Option<crate::query::Query>,
     /// None = every level passes; Some(mask) = only levels in mask pass.
     pub allowed_levels: Option<LevelMask>,
     /// None = every value passes; Some(set) = only values in set pass.
@@ -18,7 +22,10 @@ pub struct FilterSpec {
 
 impl FilterSpec {
     pub fn is_passthrough(&self) -> bool {
-        self.allowed_levels.is_none()
+        self.flutter.is_none()
+            && self.process.is_none()
+            && self.query.is_none()
+            && self.allowed_levels.is_none()
             && self.allowed_pids.is_none()
             && self.allowed_tids.is_none()
             && self.allowed_tags.is_none()
@@ -36,6 +43,16 @@ impl FilterSpec {
     }
 
     pub fn matches(&self, entry: &LogEntry, entry_idx: u32, bookmarks: &HashSet<u32>) -> bool {
+        if self
+            .flutter
+            .is_some_and(|v| crate::query::is_flutter(entry) != v)
+            || self
+                .process
+                .as_deref()
+                .is_some_and(|p| p != entry.field("process"))
+        {
+            return false;
+        }
         if let Some(mask) = self.allowed_levels {
             if !mask.intersects(entry.level) {
                 return false;
@@ -57,6 +74,9 @@ impl FilterSpec {
             }
         }
         if self.bookmarks_only && !bookmarks.contains(&entry_idx) {
+            return false;
+        }
+        if self.query.as_ref().is_some_and(|q| !q.matches(entry)) {
             return false;
         }
         if !self.find.is_empty() && !any_contains(entry.message(), &self.find) {

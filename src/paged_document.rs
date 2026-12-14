@@ -414,6 +414,8 @@ mod tests {
         };
         assert!(!document.set_filter(only_bookmarks.clone()).unwrap());
         assert!(!document.progress().loading);
+        // The first page can be visible before the base index is finalized.
+        wait(|| document.progress().complete);
         let snapshot = document.export_snapshot(only_bookmarks);
         document.set_filter(find("keep")).unwrap();
         let filtered = page(&mut document).0;

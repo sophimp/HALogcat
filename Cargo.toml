@@ -1,11 +1,11 @@
 [package]
-name = "logfilter"
-version = "0.5.3"
+name = "halogcat"
+version = "0.8.0"
 edition = "2021"
-description = "Desktop viewer/filter for Android (logcat) and HarmonyOS (hilog) logs"
+description = "Desktop viewer/filter for Android, HarmonyOS, iOS and Flutter logs"
 license = "Apache-2.0"
-repository = "https://github.com/laomou/LogFilter"
-homepage = "https://github.com/laomou/LogFilter"
+repository = "https://github.com/sophimp/HALogcat"
+homepage = "https://github.com/sophimp/HALogcat"
 readme = "README.md"
 keywords = ["logcat", "adb", "hilog", "android", "harmonyos"]
 categories = ["gui", "development-tools::debugging"]

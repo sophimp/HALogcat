@@ -1,4 +1,4 @@
-# LogFilter 默认平台配置 / Default platform configuration
+# HALogcat 默认平台配置 / Default platform configuration
 # 可复制为用户配置目录下的 config.toml；其他设置使用程序默认值。
 # Copy to config.toml in the user config directory; other settings use defaults.
 # 已有配置请只编辑对应平台段，不要覆盖整个文件或重复添加同名段。

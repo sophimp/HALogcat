@@ -251,9 +251,9 @@ impl Writer {
         let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
         for sequence in 0..1000 {
             let name = if sequence == 0 {
-                format!("logfilter_{stamp}.log")
+                format!("halogcat_{stamp}.log")
             } else {
-                format!("logfilter_{stamp}_{sequence}.log")
+                format!("halogcat_{stamp}_{sequence}.log")
             };
             // Names remain persistent after Stop; never overwrite older captures.
             let path = directory.join(name);
@@ -890,7 +890,7 @@ mod tests {
         let second = Writer::create(&directory).unwrap();
         let first_name = first.state.path.file_name().unwrap().to_string_lossy();
         let second_name = second.state.path.file_name().unwrap().to_string_lossy();
-        assert!(first_name.starts_with("logfilter_20") && first_name.ends_with(".log"));
+        assert!(first_name.starts_with("halogcat_20") && first_name.ends_with(".log"));
         assert_ne!(first_name, second_name);
         let first_state = first.state.clone();
         let second_state = second.state.clone();

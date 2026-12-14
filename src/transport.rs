@@ -238,14 +238,14 @@ fn device_command_args(transport: Transport, cmd: &str) -> Result<Vec<String>> {
         .collect::<std::result::Result<Vec<_>, _>>()?
         .join(" ");
     let notice = if effective_args.iter().any(|a| a == "-D") {
-        "LogFilter: hilog unavailable; using hilogcat defaults (domain preset not supported)"
+        "HALogcat: hilog unavailable; using hilogcat defaults (domain preset not supported)"
     } else {
-        "LogFilter: hilog unavailable; using hilogcat default output"
+        "HALogcat: hilog unavailable; using hilogcat default output"
     };
     let script = format!(
         "if command -v hilog >/dev/null 2>&1; then exec {primary}; \
          elif command -v hilogcat >/dev/null 2>&1; then echo '{}' >&2; exec hilogcat; \
-         else echo 'LogFilter: neither hilog nor hilogcat is available' >&2; exit 127; fi",
+         else echo 'HALogcat: neither hilog nor hilogcat is available' >&2; exit 127; fi",
         notice,
     );
     Ok(vec!["shell".into(), script])

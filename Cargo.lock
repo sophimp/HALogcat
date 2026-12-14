@@ -1436,6 +1436,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "halogcat"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "bitflags 2.13.0",
+ "chrono",
+ "crossbeam-channel",
+ "directories",
+ "eframe",
+ "egui",
+ "egui-i18n",
+ "egui_extras",
+ "egui_kittest",
+ "egui_system_font_provider",
+ "encoding_rs",
+ "image",
+ "libc",
+ "regex",
+ "rfd",
+ "serde",
+ "shlex 1.3.0",
+ "sys-locale",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "ttf-parser",
+ "windows-sys 0.61.2",
+ "winit",
+ "winresource",
+]
+
+[[package]]
 name = "harfrust"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1720,39 +1753,6 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
-name = "logfilter"
-version = "0.5.3"
-dependencies = [
- "anyhow",
- "arboard",
- "bitflags 2.13.0",
- "chrono",
- "crossbeam-channel",
- "directories",
- "eframe",
- "egui",
- "egui-i18n",
- "egui_extras",
- "egui_kittest",
- "egui_system_font_provider",
- "encoding_rs",
- "image",
- "libc",
- "regex",
- "rfd",
- "serde",
- "shlex 1.3.0",
- "sys-locale",
- "toml 0.8.23",
- "tracing",
- "tracing-subscriber",
- "ttf-parser",
- "windows-sys 0.61.2",
- "winit",
- "winresource",
-]
 
 [[package]]
 name = "matchers"

@@ -1,4 +1,4 @@
-# zh-CN translations for LogFilter
+# zh-CN translations for HALogcat
 invalid_line = 请输入大于零的有效行号。
 indicator_hover = 左侧蓝色：书签；右侧红色：错误。点击或拖动定位当前过滤结果。
 clear_preview_hover = 仅清空预览，已录制的文件不受影响。

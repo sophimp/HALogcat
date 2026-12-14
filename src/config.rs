@@ -46,7 +46,7 @@ impl Default for RecordingConfig {
 /// different shells scattered the recordings across directories.
 pub fn recordings_dir() -> Option<PathBuf> {
     Some(
-        ProjectDirs::from("", "", "logfilter")?
+        ProjectDirs::from("", "", "halogcat")?
             .data_local_dir()
             .join("logs"),
     )
@@ -290,10 +290,10 @@ pub struct RecentConfig {
     pub files: Vec<PathBuf>,
 }
 
-/// Root config directory. Linux: `~/.config/logfilter/`, Windows:
-/// `%APPDATA%/logfilter/config/`, macOS: `~/Library/Application Support/logfilter/`.
+/// Root config directory. Linux: `~/.config/halogcat/`, Windows:
+/// `%APPDATA%/halogcat/config/`, macOS: `~/Library/Application Support/halogcat/`.
 pub fn config_dir() -> Option<PathBuf> {
-    let dirs = ProjectDirs::from("", "", "logfilter")?;
+    let dirs = ProjectDirs::from("", "", "halogcat")?;
     Some(dirs.config_dir().to_path_buf())
 }
 
@@ -505,7 +505,7 @@ fn load_config_file(path: &std::path::Path) -> ConfigFile {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ConfigFile::Missing,
         Err(e) => {
             eprintln!(
-                "logfilter: cannot read config at {} ({e}); using defaults for this run",
+                "halogcat: cannot read config at {} ({e}); using defaults for this run",
                 path.display()
             );
             return ConfigFile::Unreadable {
@@ -529,7 +529,7 @@ fn load_config_file(path: &std::path::Path) -> ConfigFile {
             // branch below exists to prevent.
             let restored = write_config(path, &cfg);
             eprintln!(
-                "logfilter: failed to parse config at {} ({e}); kept the readable sections{}{}",
+                "halogcat: failed to parse config at {} ({e}); kept the readable sections{}{}",
                 path.display(),
                 match &kept {
                     Ok(()) => format!(" and saved the original to {}", backup.display()),
@@ -1094,10 +1094,10 @@ fn parse_properties(text: &str) -> std::collections::HashMap<String, String> {
 /// an allocation (or drive a loop) from an untrusted file.
 const MAX_IMPORTED_ENTRIES: usize = 1000;
 
-/// Look for LogFilter.ini + siblings in `dir`; if present, produce a new Config
+/// Look for HALogcat.ini + siblings in `dir`; if present, produce a new Config
 /// mirroring the Java Properties values. Missing keys keep Config defaults.
 pub fn import_from_ini(dir: &std::path::Path) -> Option<Config> {
-    let main = dir.join("LogFilter.ini");
+    let main = dir.join("HALogcat.ini");
     if !main.exists() {
         return None;
     }
@@ -1130,7 +1130,7 @@ pub fn import_from_ini(dir: &std::path::Path) -> Option<Config> {
         }
     }
 
-    if let Ok(text) = std::fs::read_to_string(dir.join("LogFilterColor.ini")) {
+    if let Ok(text) = std::fs::read_to_string(dir.join("HALogcatColor.ini")) {
         let p = parse_properties(&text);
         for (java_key, dst) in [
             ("INI_COLOR_0", &mut cfg.colors.level_v),
@@ -1163,7 +1163,7 @@ pub fn import_from_ini(dir: &std::path::Path) -> Option<Config> {
         }
     }
 
-    if let Ok(text) = std::fs::read_to_string(dir.join("LogFilterCmd.ini")) {
+    if let Ok(text) = std::fs::read_to_string(dir.join("HALogcatCmd.ini")) {
         let p = parse_properties(&text);
         let count: usize = p
             .get("CMD_COUNT")
@@ -1177,7 +1177,7 @@ pub fn import_from_ini(dir: &std::path::Path) -> Option<Config> {
                 }
             }
             if !cmds.is_empty() {
-                // The old C++ LogFilter predates HarmonyOS, so its command list is
+                // The old C++ HALogcat predates HarmonyOS, so its command list is
                 // all adb commands.
                 cfg.device.adb_commands = cmds;
             }
@@ -1379,7 +1379,7 @@ mod tests {
         assert_ne!(dir.parent().unwrap(), std::env::current_dir().unwrap());
         assert_eq!(
             dir,
-            ProjectDirs::from("", "", "logfilter")
+            ProjectDirs::from("", "", "halogcat")
                 .unwrap()
                 .data_local_dir()
                 .join("logs")
@@ -1394,14 +1394,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lf_ini_counts_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("LogFilter.ini"), "INI_WIDTH=800\n").unwrap();
+        std::fs::write(dir.join("HALogcat.ini"), "INI_WIDTH=800\n").unwrap();
         std::fs::write(
-            dir.join("LogFilterColor.ini"),
+            dir.join("HALogcatColor.ini"),
             "INI_HIGILIGHT_COUNT=4000000000\nINI_HIGILIGHT_0=alpha\n",
         )
         .unwrap();
         std::fs::write(
-            dir.join("LogFilterCmd.ini"),
+            dir.join("HALogcatCmd.ini"),
             "CMD_COUNT=4000000000\nCMD_0=logcat -v threadtime\n",
         )
         .unwrap();
@@ -1429,7 +1429,7 @@ mod tests {
     fn ini_migration_reads_main_ini() {
         let dir = tempdir_new();
         std::fs::write(
-            dir.join("LogFilter.ini"),
+            dir.join("HALogcat.ini"),
             "INI_WIDTH=1200\nINI_HEIGHT=800\nWORD_FIND=hello\nINI_COMUMN_0=42\n",
         )
         .unwrap();

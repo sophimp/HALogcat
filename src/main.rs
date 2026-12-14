@@ -35,7 +35,7 @@ fn main() -> eframe::Result<()> {
     // configuration owned by App can never diverge.
     let cfg = config::load();
 
-    let title = format!("LogFilter v{}", env!("CARGO_PKG_VERSION"));
+    let title = format!("HALogcat v{}", env!("CARGO_PKG_VERSION"));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
         .with_inner_size(restored_window_size(&cfg.config));
@@ -49,7 +49,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "LogFilter",
+        "HALogcat",
         native_options,
         Box::new(move |cc| {
             Ok(Box::new(app::App::new(

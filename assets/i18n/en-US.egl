@@ -1,4 +1,4 @@
-# en-US translations for LogFilter
+# en-US translations for HALogcat
 invalid_line = Enter a positive line number.
 indicator_hover = Left: blue bookmarks; right: red errors. Click or drag to navigate filtered logs.
 clear_preview_hover = Clear preview only; recorded files are preserved.

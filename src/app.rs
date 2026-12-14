@@ -1569,7 +1569,7 @@ impl App {
         if let Some(paged) = &self.paged {
             let snapshot = paged.export_snapshot(self.ui.to_filter_spec());
             let default_name = format!(
-                "logfilter_filtered_{}.txt",
+                "halogcat_filtered_{}.txt",
                 chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
             );
             let Some(destination) = rfd::FileDialog::new()
@@ -1634,7 +1634,7 @@ impl App {
             return;
         };
         let name = format!(
-            "logfilter_filtered_{}.log",
+            "halogcat_filtered_{}.log",
             chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
         );
         let Some(destination) = rfd::FileDialog::new().set_file_name(name).save_file() else {
@@ -1693,7 +1693,7 @@ impl App {
         };
 
         let default_name = format!(
-            "logfilter_{}.txt",
+            "halogcat_{}.txt",
             chrono::Local::now().format("%Y-%m-%d_%H-%M-%S")
         );
         let path = rfd::FileDialog::new()
@@ -3030,7 +3030,7 @@ impl eframe::App for App {
         // silently loses the user's window size / filters / column widths /
         // recent files. Log it so it's at least diagnosable rather than invisible.
         if let Err(e) = config::save(&self.cfg) {
-            eprintln!("logfilter: failed to save config on exit: {e}");
+            eprintln!("halogcat: failed to save config on exit: {e}");
         }
     }
 }
@@ -3129,11 +3129,11 @@ impl App {
             .movable(false)
             .default_size(egui::vec2(420.0, 200.0))
             .show(ctx, |ui| {
-                ui.heading("LogFilter");
+                ui.heading("HALogcat");
                 ui.label(format!("v{}", env!("CARGO_PKG_VERSION")));
                 ui.hyperlink_to(
-                    "https://github.com/laomou/LogFilter",
-                    "github.com/laomou/LogFilter",
+                    "https://github.com/sophimp/HALogcat",
+                    "github.com/sophimp/HALogcat",
                 );
             });
 
@@ -6154,7 +6154,7 @@ mod ui_tests {
             ..Default::default()
         };
         eframe::run_native(
-            "LogFilter UI screenshots",
+            "HALogcat UI screenshots",
             options,
             Box::new(|cc| {
                 let mut app = App::new_for_test(&cc.egui_ctx);
@@ -6713,7 +6713,7 @@ mod ui_tests {
             .map(|entries| {
                 entries
                     .filter_map(|e| e.ok())
-                    .filter(|e| e.file_name().to_string_lossy().starts_with("logfilter_"))
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("halogcat_"))
                     .count()
             })
             .unwrap_or(0);
@@ -7934,7 +7934,7 @@ mod ui_tests {
         h.step();
 
         let result = h.state_mut().open_file(std::path::Path::new(
-            "/tmp/nonexistent_logfilter_test_xyz.log",
+            "/tmp/nonexistent_halogcat_test_xyz.log",
         ));
         assert!(result.is_err(), "open_file on nonexistent path should fail");
     }

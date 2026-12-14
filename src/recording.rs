@@ -344,21 +344,13 @@ fn copy_raw<R: Read, W: Write>(
     // failing, exactly when free space is worth watching.
     let mut last_space_check = Instant::now();
     let mut bytes_since_space_check = SPACE_CHECK_BYTES as usize;
-    // Reads may split a log line anywhere. Track both the discarded stream's
-    // boundary and the saved prefix without buffering arbitrarily long lines.
-    let mut skip_partial = false;
-    let mut saved_line_open = false;
-    let mut paused_bytes = false;
+    // Pause gates the disk-backed preview only. Keep the original stream intact.
     let read_result = (|| {
         loop {
             if state.drain.cancel_if_expired() {
                 break;
             }
-            // A paused capture writes nothing, so a free-space failure it would
-            // report can only come from other writers filling the disk; do not
-            // stop the recording over bytes it never needed to write.
             if state.budget.min_free.load(Ordering::Relaxed) > 0
-                && !state.paused.load(Ordering::Acquire)
                 && (bytes_since_space_check >= SPACE_CHECK_BYTES as usize
                     || last_space_check.elapsed() >= Duration::from_secs(1))
             {
@@ -379,53 +371,25 @@ fn copy_raw<R: Read, W: Write>(
             if n == 0 {
                 break;
             }
-            if state.paused.load(Ordering::Acquire) {
-                paused_bytes = true;
-                skip_partial = buf[n - 1] != b'\n';
-                continue;
-            }
-            let start = if skip_partial {
-                let Some(newline) = buf[..n].iter().position(|&b| b == b'\n') else {
-                    continue;
-                };
-                skip_partial = false;
-                newline + 1
-            } else {
-                0
-            };
-            if start == n {
-                continue;
-            }
-            // A partial prefix was already published to the preview, so it
-            // cannot be retracted safely. Terminate it before saving a new line;
-            // do not insert anything if pause discarded no bytes or at EOF.
-            let separator: &[u8] = if paused_bytes && saved_line_open {
-                b"\n"
-            } else {
-                b""
-            };
-            for bytes in [separator, &buf[start..n]] {
-                let mut offset = 0;
-                while offset < bytes.len() {
-                    match writer.write(&bytes[offset..]) {
-                        Ok(0) => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::WriteZero,
-                                "recording write returned zero",
-                            ))
-                        }
-                        Ok(count) => {
-                            offset += count;
-                            state.written.fetch_add(count as u64, Ordering::Release);
-                            bytes_since_space_check += count;
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(e),
+            let bytes = &buf[..n];
+            let mut offset = 0;
+            while offset < bytes.len() {
+                match writer.write(&bytes[offset..]) {
+                    Ok(0) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "recording write returned zero",
+                        ))
                     }
+                    Ok(count) => {
+                        offset += count;
+                        state.written.fetch_add(count as u64, Ordering::Release);
+                        bytes_since_space_check += count;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
                 }
             }
-            saved_line_open = buf[n - 1] != b'\n';
-            paused_bytes = false;
             if last_sync.elapsed() >= Duration::from_secs(1) {
                 writer.flush()?;
                 sync(writer)?;
@@ -925,14 +889,14 @@ mod tests {
     }
 
     #[test]
-    fn paused_recording_discards_bytes_without_writing() {
+    fn paused_preview_still_records_every_byte() {
         let writer = writer();
         let state = writer.state.clone();
         state.paused.store(true, Ordering::Relaxed);
         let bytes = b"\xef\xbb\xbffirst\r\n\xff\x00\nunterminated";
         writer.record(Cursor::new(bytes));
-        assert!(std::fs::read(&state.path).unwrap().is_empty());
-        assert_eq!(state.written.load(Ordering::Acquire), 0);
+        assert_eq!(std::fs::read(&state.path).unwrap(), bytes);
+        assert_eq!(state.written.load(Ordering::Acquire), bytes.len() as u64);
         assert!(state.finished.load(Ordering::Acquire));
         assert!(state.error.lock_recover().is_none());
         cleanup(&state);
@@ -973,68 +937,15 @@ mod tests {
     }
 
     #[test]
-    fn pause_does_not_join_a_saved_prefix_to_the_next_log_line() {
-        assert_pause_output(
-            &[
-                (false, b"before"),
-                (true, b" paused\n"),
-                (false, b"after\n"),
-            ],
-            b"before\nafter\n",
-        );
-    }
-
-    #[test]
-    fn resume_skips_a_paused_line_across_multiple_reads() {
-        assert_pause_output(
-            &[
-                (false, b"before"),
-                (true, b" discarded\npaused"),
-                (false, b" line"),
-                (false, b" tail\n"),
-                (false, b"after\n"),
-            ],
-            b"before\nafter\n",
-        );
-    }
-
-    #[test]
-    fn pause_at_line_boundaries_preserves_bytes_without_extra_newlines() {
-        assert_pause_output(
-            &[
-                (false, b"\xef\xbb\xbffirst\r\n"),
-                (true, b"discarded\r\n"),
-                (false, b"\xff\x00\r\nlast"),
-            ],
-            b"\xef\xbb\xbffirst\r\n\xff\x00\r\nlast",
-        );
-    }
-
-    #[test]
-    fn resume_skips_a_partial_line_even_when_nothing_was_saved_before_pause() {
-        assert_pause_output(&[(true, b"paused"), (false, b" tail\nnext\n")], b"next\n");
-    }
-
-    #[test]
-    fn repeated_pauses_keep_saved_prefixes_separate() {
+    fn preview_pause_preserves_split_lines_invalid_utf8_and_eof() {
         assert_pause_output(
             &[
                 (false, b"first"),
-                (true, b" tail\n"),
-                (false, b"second"),
-                (true, b" tail\nthird"),
-                (false, b" tail\nfourth\n"),
+                (true, b" tail\r\n\xffsecond"),
+                (false, b" tail\n"),
+                (true, b"third"),
             ],
-            b"first\nsecond\nfourth\n",
-        );
-    }
-
-    #[test]
-    fn pause_followed_by_eof_does_not_modify_the_saved_prefix() {
-        assert_pause_output(&[(false, b"before"), (true, b" tail\n")], b"before");
-        assert_pause_output(
-            &[(false, b"before"), (true, b" tail"), (false, b"more")],
-            b"before",
+            b"first tail\r\n\xffsecond tail\nthird",
         );
     }
 

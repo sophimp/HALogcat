@@ -45,6 +45,7 @@ fn platform_available() -> Option<u64> {
 }
 
 /// Smallest of the candidate limits; `None` only when no source reported one.
+#[cfg(any(target_os = "linux", test))]
 fn combine_limits(
     mem_available: Option<u64>,
     mem_total: Option<u64>,
@@ -57,12 +58,14 @@ fn combine_limits(
 }
 
 /// One `/proc/meminfo` field, in bytes.
+#[cfg(target_os = "linux")]
 fn meminfo_kib(field: &str) -> Option<u64> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
     parse_meminfo_kib(&meminfo, field).map(|kib| kib.saturating_mul(1024))
 }
 
 /// One `/proc/meminfo` field's value in KiB (the file's unit).
+#[cfg(any(target_os = "linux", test))]
 fn parse_meminfo_kib(meminfo: &str, field: &str) -> Option<u64> {
     meminfo.lines().find_map(|line| {
         let rest = line.strip_prefix(field)?.strip_prefix(':')?;

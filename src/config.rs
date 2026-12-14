@@ -32,7 +32,7 @@ pub struct RecordingConfig {
 impl Default for RecordingConfig {
     fn default() -> Self {
         Self {
-            cache_mib: 0,
+            cache_mib: 64,
             min_free_mib: 1024,
         }
     }
@@ -1258,7 +1258,7 @@ mod tests {
         assert_eq!(cfg.view.font_size, 13.0);
         assert_eq!(cfg.view.theme, "dark");
         // The broken section falls back to its default.
-        assert_eq!(cfg.recording.cache_mib, 0);
+        assert_eq!(cfg.recording.cache_mib, 64);
         assert_eq!(cfg.recording.min_free_mib, 1024);
         assert_eq!(backups(&path).len(), 1, "the bad file must be backed up");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

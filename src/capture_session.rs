@@ -682,6 +682,7 @@ mod tests {
         fn poll(&mut self) -> Update {
             self.capture.poll(&self.view, 1024 * 1024)
         }
+        #[cfg(unix)]
         fn wait(&mut self, ready: impl Fn(&Self) -> bool) {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
@@ -787,7 +788,7 @@ mod tests {
     }
     #[cfg(unix)]
     #[test]
-    fn pause_clear_resume_preserves_disk_and_discard_semantics_without_gui() {
+    fn pause_clear_resume_keeps_recording_while_preview_is_frozen() {
         let mut f = Fixture::new();
         let gate1 = f.root.join("gate1");
         let gate2 = f.root.join("gate2");
@@ -801,18 +802,18 @@ mod tests {
         assert_eq!(f.capture.toggle_pause(), Some(true));
         f.capture.clear(&f.view).unwrap();
         std::fs::write(&gate1, b"").unwrap();
-        f.wait(|_| paused_done.exists());
-        assert_eq!(std::fs::read(&path).unwrap(), b"first\n");
+        f.wait(|_| paused_done.exists() && std::fs::read(&path).unwrap() == b"first\nsecond\n");
         assert!(f.view.read_recover().entries.is_empty());
         assert_eq!(f.capture.toggle_pause(), Some(false));
         std::fs::write(&gate2, b"").unwrap();
         f.wait(|f| {
             f.capture.close_state().finished
                 && !f.capture.status().running
-                && f.view.read_recover().entries.len() == 1
+                && f.view.read_recover().entries.len() == 2
         });
-        assert_eq!(std::fs::read(&path).unwrap(), b"first\nthird\n");
-        assert_eq!(f.view.read_recover().entries[0].raw(), "third");
+        assert_eq!(std::fs::read(&path).unwrap(), b"first\nsecond\nthird\n");
+        assert_eq!(f.view.read_recover().entries[0].raw(), "second");
+        assert_eq!(f.view.read_recover().entries[1].raw(), "third");
         assert_eq!(f.capture.toggle_pause(), None);
     }
     #[cfg(unix)]

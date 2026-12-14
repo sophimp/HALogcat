@@ -1,12 +1,76 @@
-# LogFilter
+# HALogcat
 
-[![crates.io](https://img.shields.io/crates/v/logfilter.svg?logo=rust)](https://crates.io/crates/logfilter)
-[![CI](https://github.com/laomou/LogFilter/actions/workflows/ci.yml/badge.svg)](https://github.com/laomou/LogFilter/actions/workflows/ci.yml)
+[![CI](https://github.com/sophimp/HALogcat/actions/workflows/ci.yml/badge.svg)](https://github.com/sophimp/HALogcat/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 [English](README.md)
 
-LogFilter 是一款用 Rust 和 egui 开发的桌面端日志查看与过滤工具，内置 Android（通过 adb 的 logcat）与 HarmonyOS（通过 hdc 的 hilog）支持，并可通过配置接入其他平台和连接器。它专注于打开大型日志文件、流式显示设备输出，以及按级别、进程、线程、标签和消息文本快速筛选日志。
+HALogcat 是一款用 Rust 和 egui 开发的桌面端日志查看与过滤工具，支持 Android、HarmonyOS、iOS 和 Flutter 日志，并可通过配置接入其他平台和连接器。它专注于打开大型日志文件、流式显示设备输出，以及按级别、进程、线程、标签和消息文本快速筛选日志。
+
+本项目基于 [LogFilter](https://github.com/laomou/LogFilter) 开发，沿用 Apache-2.0 许可。HALogcat 独立保存配置和录制文件。
+
+## 快速上手
+
+1. 只安装所需的工具。将可执行文件加入 PATH，或在配置文件中填写路径。Android 使用 `adb`，HarmonyOS 使用 `hdc`，iOS 和 Flutter 见下表。
+2. 在平台下拉框中选择日志来源、设备和命令，点击 **运行**。同一标签内切平台前先停止采集。用 **Ctrl+T** 新开标签，或点击 **左右分屏**。只有一个标签时，Android 分屏默认新开 HarmonyOS，其他平台默认新开 Android。各标签独立运行、暂停、筛选和录制。
+3. 在 Android 和 HarmonyOS 上点击 **选择应用**，搜索包名或 Bundle。选择后自动加上 `package:mine`，保留已应用的其他查询。选择 **全部应用** 可移除自动添加的条件。**设备工具** 可查设备信息、电池、进程和应用详情。强停应用需再次确认。
+4. 用 **Ctrl+F** 聚焦查询栏，**Ctrl+空格** 展开补全，点击建议填入末尾，再按 **Enter** 应用。macOS 用 **Cmd+T** 和 **Cmd+F**。点击 **?** 试用示例，星号收藏。本机保存最近 20 条有效查询。无效输入保留上次筛选。
+5. **暂停** 只冻结预览，后台继续录制。**恢复** 会补读暂停期间的日志。**停止** 结束录制。可选的 **自动重连** 会检查原设备是否重新上线，重启采集时创建新文件，设备缓存中的旧日志可能重复。
+6. **Alt+↑ / ↓** 在当前页已筛选结果中循环定位堆栈帧。选中一行后按 **Enter** 查看完整行。点击分屏中的目标区域可切换快捷键作用范围。
+
+| 查询 | 用途 |
+| --- | --- |
+| `package:mine level:WARN age:5m` | 所选应用在最近 5 分钟的警告及更高级别日志 |
+| `package=:com.example process:worker` | 按完整包名和进程名片段筛选 |
+| `bundle:example age:30s` | 查看最近 30 秒的鸿蒙应用日志 |
+| `(tag:OkHttp \| tag:Network) & level:WARN` | 两个标签之一，且达到警告及以上级别 |
+| `pid:1024 tid:2048 -message:heartbeat` | 指定进程和线程，排除心跳 |
+| `domain:A06666 tag=:Demo` | 按鸿蒙 Domain 和完整标签筛选 |
+| `message~:"timeout\|网络异常"` | 正则匹配消息 |
+| `is:crash \| is:stacktrace` | 按常见崩溃和堆栈特征逐行匹配 |
+
+查询也支持 `line:`、`uid:` 和直接搜索消息。默认忽略大小写。空格表示同时满足，同一字段重复的正向条件任选其一。显式 `&` 优先于 `|`。含空格、括号或逻辑符的值请用双引号包裹。查询、下方文本过滤和列过滤同时生效，支持实时预览、大文件分页和导出。
+
+- `package:mine` 指当前标签手动选择的应用，换设备或重启后需要重新选择。优先使用日志自带字段，实时采集还会约每 5 秒读取进程表，按 PID 推断应用名。短命进程、PID 复用和设备权限可能影响结果。离线文件不会套用在线设备的进程表。
+- `age:` 接受正整数和 `s`、`m`、`h`、`d`。使用电脑本地时间，运行时约每秒更新，暂停或离线时使用查询快照。设备与电脑的时区和时钟应一致。
+- 实时预览默认预算 64 MiB，按活动录制数均分，每个至少 1 MiB。已停止的标签、文件视图、字体和图形资源另占内存。详细测试条件见[计划与验收表](PLAN.md)。
+
+## Android 和鸿蒙无线调试
+
+电脑与手机连接同一可信局域网。先停止当前标签的采集，再操作设备栏的 **Wi-Fi**。连接成功后工具会核对在线设备并选中无线目标，点击 **运行** 即可看日志。支持 IPv4 地址。
+
+| 场景 | 操作 |
+|---|---|
+| USB 转 Wi-Fi | 插线并授权，在设备列表中选中目标，点 **USB → Wi-Fi**。只有一台已授权 USB 设备时可直接点按钮。出现“无线设备已在线”后再拔线 |
+| Android 11 及以上，首次无线配对 | 开发者选项 → 无线调试 → 使用配对码配对设备。在下方填配对弹窗的 `IP:配对端口` 和六位码，点 **配对并连接**。上方连接地址可留空，工具会尝试用 mDNS 发现同一 IP 的连接服务 |
+| Android 已配对或已开启 TCP | 在上方填无线调试主页的 `IP:连接端口`，点 **连接**。也可点 **发现设备** 选择对应服务。网络屏蔽 mDNS 时请手动填写 |
+| 鸿蒙无线调试 | 在开发者选项开启无线调试，输入手机显示的 `IP:端口`，点 **连接**，按手机提示授权。HDC 使用 `tconn`，无需输入 Android 配对码 |
+| 断开 | 在 **Wi-Fi** 窗口选中无线设备，点 **断开无线连接**。只断开指定目标，其他使用该连接的标签也会受影响 |
+
+Android 配对端口和连接端口不同，配对码通过标准输入传递，不保存到设置。USB 转无线会尝试读取 WLAN 地址，Android 优先使用已启用的 TLS 端口，否则调用 `adb tcpip 5555`。鸿蒙调用 `hdc tmode port 8710`。部分系统限制切换模式或读取地址，可改用手机无线调试页。
+
+旧版 TCP 模式会开放调试端口并可能重启设备调试服务。仅在可信网络使用，断开连接不会关闭监听。结束后在设备端关闭无线调试。使用旧版 TCP 时可在仍连接时按设备支持情况执行 `adb -s <IP:端口> usb` 或 `hdc -t <IP:端口> tmode port close`。
+
+参考 [Android 无线调试](https://developer.android.com/tools/adb#wireless) 和 [华为 HDC 指南](https://developer.huawei.com/consumer/cn/doc/HarmonyOS-Guides/hdc/)。
+
+## Flutter 与 iOS
+
+| 使用场景 | 操作 | 需要的工具 |
+|---|---|---|
+| Android 上的 Flutter 应用 | 选 **Android** 和 `logcat -v threadtime`，点击 **运行**，在工具栏切到 **Flutter** | 只需 ADB |
+| iPhone 真机 | 选 **iOS**，选择设备，点击 **运行**。用 **全部进程** 搜索应用进程，也可切换到 **Flutter** | [libimobiledevice](https://github.com/libimobiledevice/libimobiledevice) 的 `idevice_id` 和 `idevicesyslog` |
+| 已安装 Flutter SDK，希望查看其命令行输出 | 选 **Flutter SDK**，选择 SDK 已识别的 Android 或 iOS 设备，点击 **运行** | [Flutter CLI](https://docs.flutter.dev/reference/flutter-cli) 及对应平台工具链 |
+
+**全部 / Native / Flutter** 在现有日志流上按标签和消息特征分类。切换时保持录制，原始文件保留采集命令输出的全部日志。Native 显示未识别为 Flutter 的行。插件自定义标签、没有前缀的续行等可能归类不准。查询和模式同时生效，排查漏行时切回 **全部**。
+
+- `framework:flutter & (is:crash | is:stacktrace)` 可定位未处理异常、Flutter 错误标题和 Dart 堆栈帧。按 **Alt+↑ / ↓** 跳转。
+- `package:mine framework:flutter` 匹配 Android 所选应用的 Flutter 日志。
+- `process=:Runner level:WARN` 筛选 iOS 指定进程。进程列表来自预览最近 10,000 行，`Runner` 仅为示例。iOS 进程名可能重名，可用 `pid:` 进一步筛选。iOS 不提供应用列表或 `package:mine` 绑定。
+- Flutter SDK 来源按需调用 `flutter devices --machine` 和 `flutter -d <ID> logs`，只列出移动设备。无时间、PID、等级的原始行无法按缺失字段精确查询。仅使用 ADB 或 iOS 真机工具时无需安装 SDK。
+
+**iPhone 连接检查**　通过 USB 连接，解锁并信任电脑。先在终端验证 `idevice_id -l` 能列出 UDID，再验证 `idevicesyslog -u <UDID> --no-colors -x`。Windows 还需可用的 Apple 移动设备驱动。日志可见性受 iOS 版本、隐私保护和工具版本影响。多设备时必须选定目标。当前 iOS 来源针对 USB 真机，不包含模拟器专用连接器。
+
+工具未放入 PATH 时，退出程序并修改配置文件**已有**的 `[transport.ios]` 中的 `bin` 和 `list_bin`，分别指定 `idevicesyslog` 和 `idevice_id` 完整路径。`[transport.flutter]` 的 `bin` 可指向 Windows 的 `flutter.bat`。其余字段保留默认值，参见 [config.default.toml](config.default.toml)。
 
 ## 功能特性
 
@@ -26,15 +90,13 @@ LogFilter 是一款用 Rust 和 egui 开发的桌面端日志查看与过滤工�
 ## 设备录制与文件导出
 
 每次运行或重启采集都会在用户数据目录下的 `logs/` 中创建新的时间戳 `.log` 文件
-（例如 Linux 的 `~/.local/share/logfilter/logs`、Windows 的
-`%LOCALAPPDATA%\logfilter\logs`）。
+（例如 Linux 的 `~/.local/share/halogcat/logs`、Windows 的
+`%LOCALAPPDATA%\halogcat\logs`）。
 这是持久文件，不是临时文件；清空预览和退出程序都不会删除它。GUI 同时显示
 `logs` 目录和当前文件的完整路径。
 
 原始 stdout 字节先写入磁盘，预览再从文件读取。过滤和绘制不会阻塞录制线程。
-暂停时仍会排空设备管道，但暂停期间收到的日志不会写入文件，也不会额外提示。
-恢复时会跳过暂停期间未结束行的剩余内容；如果暂停前已保存半行，会在下一条
-保存的日志前补一个换行符，避免两条日志拼接。
+暂停只冻结预览，设备数据继续写入磁盘。恢复后按顺序读取积压日志。
 Clear 从当前录制位置重新开始预览，完整录制文件保持不变。缓存到达
 预算后淘汰较早的预览行及其内存书签；预览落后时，积压保留在磁盘并显示积压大小。
 超过 1 MiB 的单行仅从预览中略去并显示计数，原始录制仍保留完整内容。
@@ -52,28 +114,18 @@ Stop 在后台完成收尾，正常退出会等待录制文件同步完成。写
 突然断电仍可能丢失尚未同步的数据；磁盘容量和写入速度也有上限。
 
 默认至少保留 1 GiB 磁盘空间；达到该条件会停止采集并报错，已有文件保持不变。
-LogFilter 不会静默删除或覆盖历史录制文件。
+HALogcat 不会静默删除或覆盖历史录制文件。
 
 也可以在配置文件中设置：
 
 ```toml
 [recording]
-cache_mib = 0 # 自动；也可设置为 2048 等数值
+cache_mib = 64 # 默认实时预览预算为 64 MiB，设为 0 自动计算
 min_free_mib = 1024
 ```
 
-自动缓存预算取现有日志内存预算的五分之一（能查询可用内存的平台上约为可用内存
-的 10%），默认最高 2 GiB；手动设置仍受总日志内存预算限制。
-
-## 安装
-
-用 Cargo 安装最新发布版（需要 Rust 工具链）：
-
-```sh
-cargo install logfilter
-```
-
-或从 [releases 页面](https://github.com/laomou/LogFilter/releases) 下载 Windows / Linux / macOS 预编译包。
+此预算仅用于实时预览，进程还需字体、渲染和索引等内存。设为 0 时，自动缓存预算取现有日志内存预算的五分之一（能查询可用内存的平台上约为可用内存
+的 10%），自动模式最高 2 GiB；手动设置仍受总日志内存预算限制。
 
 ## 构建
 
@@ -136,7 +188,7 @@ cargo run -- 路径/到/日志.txt
 
 ## 设备流式日志
 
-LogFilter 通过所选平台配置的传输方式执行命令。内置默认值包含 Android logcat
+HALogcat 通过所选平台配置的传输方式执行命令。内置默认值包含 Android logcat
 预设（threadtime、time、radio、events、brief、内核）和 HarmonyOS hilog 预设。
 如果可执行文件不在 `PATH` 中，可在对应的 `[transport.NAME]` 表中设置 `bin`。
 在 Windows 上，应用还会为内置 adb 连接器（`bin = "adb"`）检查默认 Android Studio SDK 路径。
@@ -168,9 +220,9 @@ LogFilter 通过所选平台配置的传输方式执行命令。内置默认值�
 
 配置文件保存在平台对应的配置目录中：
 
-- **Linux**：`~/.config/logfilter/config.toml`
-- **Windows**：`%APPDATA%/logfilter/config/config.toml`
-- **macOS**：`~/Library/Application Support/logfilter/config.toml`
+- **Linux**：`~/.config/halogcat/config.toml`
+- **Windows**：`%APPDATA%/halogcat/config/config.toml`
+- **macOS**：`~/Library/Application Support/halogcat/config.toml`
 
 自定义字体可以放入配置目录下的 `fonts` 子目录。应用在启动时加载 `.ttf`、`.otf`、`.ttc` 和 `.otc` 文件，并在 格式 > 字体 菜单中列出。
 
@@ -208,7 +260,7 @@ patterns = [
 
 - `transport.bin` 是可执行文件。固定参数 `transport.args` 放在设备选择器之前；`list_args`
   用于枚举设备，`device_flag` 放在所选设备序列号之前。`list_format` 为 `table`（adb 等
-  序列号/状态表）或 `lines`（每行一个设备 ID）。`stdout_error_prefixes` 与
+  序列号/状态表）、`lines`（每行一个设备 ID）或 `flutter`（SDK 设备 JSON）。可选 `list_bin` 独立执行设备枚举，只接收 `list_args`。`stdout_error_prefixes` 与
   `list_ignore_prefixes` 处理连接器特有的状态行。
 - `platform.name` 是显示名称，`platform.transport` 引用一个传输键。命令字符串按 shell 引号
   规则拆成参数，但不通过 shell 执行，因此不要重复写传输可执行文件。默认 HDC 命令显式包含
@@ -249,7 +301,7 @@ cargo fmt --check
 使用 `RUST_LOG` 环境变量启用追踪日志，例如：
 
 ```sh
-RUST_LOG=logfilter=debug cargo run
+RUST_LOG=halogcat=debug cargo run
 ```
 
 ## 许可协议

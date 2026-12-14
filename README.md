@@ -1,12 +1,54 @@
-# LogFilter
+# HALogcat
 
-[![crates.io](https://img.shields.io/crates/v/logfilter.svg?logo=rust)](https://crates.io/crates/logfilter)
-[![CI](https://github.com/laomou/LogFilter/actions/workflows/ci.yml/badge.svg)](https://github.com/laomou/LogFilter/actions/workflows/ci.yml)
+[![CI](https://github.com/sophimp/HALogcat/actions/workflows/ci.yml/badge.svg)](https://github.com/sophimp/HALogcat/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 [中文](README_zh.md)
 
-LogFilter is a desktop viewer and filter for device logs, written in Rust with egui. It bundles Android (logcat via adb) and HarmonyOS (hilog via hdc) support, and additional platforms and connectors can be added through configuration. It focuses on opening large log files, streaming device output, and quickly narrowing logs by level, process, thread, tag, and message text.
+HALogcat is a desktop viewer and filter for device logs, written in Rust with egui. It supports Android, HarmonyOS, iOS and Flutter logs, and additional platforms and connectors can be added through configuration. It focuses on opening large log files, streaming device output, and quickly narrowing logs by level, process, thread, tag, and message text.
+
+Based on [LogFilter](https://github.com/laomou/LogFilter) under Apache-2.0. HALogcat stores settings and recordings in its own directories.
+
+## Quick start
+
+Select a source from the platform menu, a connected device and a command, then click **Run**. Make sure the selected tool is on PATH or set its connector's `bin`. Stop capture before switching platforms. Each platform remembers its device and command. Use **Ctrl+T** (macOS **Cmd+T**) or split the view to run independent captures side by side. Splitting Android opens HarmonyOS by default. Other sources open Android in the second pane. Pause freezes the preview while recording continues. Optional reconnect checks the original serial and starts a new recording, which may repeat buffered lines.
+
+On Android and HarmonyOS, choose an app to add `package:mine` to the active query. Device tools include device information, battery, process list, app details and force-stop with confirmation. Use **Alt+Up/Down** to cycle through stack frames on the filtered page and **Enter** on a selected row for details.
+
+Focus the query bar with **Ctrl+F** or **Cmd+F** and use **Ctrl+Space** for suggestions at the end of the query. Apply with **Enter**. Use **?** for examples, the star for favorites and History for the last 20 queries. Invalid input keeps the previous filter active. Queries combine with column and text filters in live views, paged files and exports.
+
+```text
+package:mine level:WARN age:5m
+package=:com.example process:worker
+bundle:example age:30s
+(tag:OkHttp | tag:Network) & level:WARN
+pid:1024 tid:2048 -message:heartbeat
+domain:A06666 tag=:Demo
+message~:"timeout|failed"
+is:crash | is:stacktrace
+```
+
+Query text is case-insensitive. Use `line:` for raw lines, `uid:` for user IDs, or plain words for messages. Repeated positive keys are alternatives within a whitespace group. Use `&` for AND and `|` for OR. Quote values containing spaces, operators or parentheses. Crash and stack trace detection uses line patterns.
+
+- `package:mine` refers to the app selected in this tab. Reselect it after switching devices or restarting. Live capture supplements log fields with a process snapshot about every five seconds. Short-lived processes, PID reuse and missing permissions can affect matches. Offline files never use a connected device's PID map.
+- `age:` uses the host local clock and accepts positive integers with `s`, `m`, `h` or `d`. The time window advances roughly every second during live preview. Paused and offline views use a snapshot.
+- Active recordings share the default 64 MiB preview budget with a minimum of 1 MiB each. Stopped tabs, file views, fonts and graphics resources consume additional memory. See [validation notes in Chinese](PLAN.md).
+
+## Wireless debugging
+
+Stop capture in the current tab and use a trusted LAN. With USB debugging authorized, select the device and click **USB → Wi-Fi**. Wait for the verified online target before unplugging, then click **Run**. Android reuses the TLS port when detected or starts TCP on 5555. HarmonyOS uses `tmode port 8710`. Changing mode can restart the device debugging service.
+
+- **Android 11+** — Under **Wi-Fi**, enter the pairing dialog’s IPv4 address and port plus the six-digit code. The connection port on the main wireless debugging screen is different. Enter that address above or leave it blank for mDNS discovery. The PIN goes to ADB via standard input.
+- **HarmonyOS** — Enable wireless debugging on the device and enter the displayed IP and port. Accept authorization on the phone when prompted.
+- **Connect** uses a specified IPv4 address and port. **Disconnect** affects only the selected network target, including other clients using that connection. It does not close the device’s listening port. Disable wireless debugging when done.
+
+## Flutter and iOS
+
+- **Android** with `logcat -v threadtime` uses ADB alone. Choose **Flutter** in the toolbar to filter the running capture without restarting it. **Native** shows rows that do not match the Flutter heuristics. **All** restores the original view. The active mode combines with queries and filtered exports. Recordings keep the full connector output.
+- **iOS** uses [libimobiledevice](https://github.com/libimobiledevice/libimobiledevice). Connect an unlocked, trusted iPhone via USB. Verify `idevice_id -l` and `idevicesyslog -u <UDID> --no-colors -x`. On Windows, check Apple mobile device drivers. If the tools are outside PATH, edit the existing `[transport.ios]` section in your config, setting `bin` to idevicesyslog and `list_bin` to idevice_id. See [defaults](config.default.toml). iOS privacy settings, OS and tool versions can limit visibility. This source targets physical devices.
+- **Flutter SDK** is optional. Only this source calls [Flutter CLI](https://docs.flutter.dev/reference/flutter-cli) via `flutter devices --machine` and `flutter -d <ID> logs`. Select an Android or iOS device supported by the installed SDK and host. On Windows, `[transport.flutter].bin` can point to flutter.bat. SDK output may lack timestamps and PIDs.
+
+Use `package:mine framework:flutter` on Android. For iOS, use `process=:Runner` or `pid:123`. The process list uses the latest 10,000 preview rows, and iOS has no app binding for `package:mine`. Use `framework:flutter & (is:crash | is:stacktrace)` to find Flutter errors and Dart frames. Tag and message detection can miss custom plugin tags and unprefixed continuation lines.
 
 ## Features
 
@@ -26,16 +68,14 @@ LogFilter is a desktop viewer and filter for device logs, written in Rust with e
 ## Device recording and exports
 
 Each Run/Restart creates a persistent, timestamped `.log` file in `logs/` under
-the app's per-user data directory (for example `~/.local/share/logfilter/logs` on
-Linux, `%LOCALAPPDATA%\logfilter\logs` on Windows). Files are not temporary and
+the app's per-user data directory (for example `~/.local/share/halogcat/logs` on
+Linux, `%LOCALAPPDATA%\halogcat\logs` on Windows). Files are not temporary and
 are not deleted on Clear or application exit. The GUI shows both the directory
 and current full file path.
 
 The reader writes original stdout bytes to disk before the preview reads them.
-Rendering and filtering do not hold up the writer. Pause keeps draining the
-device pipe but does not save logs received during the pause. On resume, the
-remainder of a line received during pause is skipped; a saved partial line is
-terminated with a newline before the next saved line, so the two cannot merge.
+Rendering and filtering do not hold up the writer. Pause freezes the preview while recording continues.
+Resume catches up from disk in order.
 Clear starts the preview at the current recording position and preserves the
 entire file.
 Older preview rows (and their in-memory bookmarks) are evicted at the cache budget.
@@ -60,32 +100,22 @@ finalizes in the background, and normal window close waits for final synchroniza
 Periodic synchronization occurs during writes; sudden power loss can still lose
 data not yet synchronized. Disk capacity and write throughput remain finite.
 
-Capture keeps a 1 GiB free-space reserve on the disk by default and uses an
-automatic memory preview budget. When the reserve is reached, capture stops
-with an error and existing files remain intact. LogFilter does not silently
+Capture keeps a 1 GiB free-space reserve on the disk by default and uses a
+64 MiB live preview budget by default. When the reserve is reached, capture stops
+with an error and existing files remain intact. HALogcat does not silently
 delete or overwrite old recordings.
 
 Optional configuration:
 
 ```toml
 [recording]
-cache_mib = 0 # automatic; set e.g. 2048 for a larger preview cache
+cache_mib = 64 # live preview only. Set to 0 for automatic sizing.
 min_free_mib = 1024
 ```
 
 The automatic cache budget is one fifth of the existing log-memory budget
 (roughly 10% of available RAM where the platform reports it), capped at 2 GiB.
 An explicit cache setting is constrained by the total log-memory budget.
-
-## Install
-
-Install the latest release with Cargo (needs a Rust toolchain):
-
-```sh
-cargo install logfilter
-```
-
-Or download a prebuilt binary for Windows / Linux / macOS from the [releases page](https://github.com/laomou/LogFilter/releases).
 
 ## Build
 
@@ -121,7 +151,7 @@ You can also open files from the File menu or drop a file onto the window.
 
 ### Large-file paging
 
-Files under 256 MiB load normally. From 256 MiB to 4 GiB, LogFilter samples the
+Files under 256 MiB load normally. From 256 MiB to 4 GiB, HALogcat samples the
 first and last 256 KiB and estimates full parsed memory from raw bytes, row count,
 per-row structure/index overhead, and a 25% safety margin. The row-count estimate
 uses the smaller average line length from the sampled regions, which biases the
@@ -158,7 +188,7 @@ rendering, indexing, and bounded I/O buffers also use memory.
 
 ## Device streaming
 
-LogFilter executes the selected platform command through its configured transport.
+HALogcat executes the selected platform command through its configured transport.
 Bundled defaults include Android logcat presets (threadtime, time, radio, events,
 brief, and kernel) and HarmonyOS hilog presets. If an executable is not on
 `PATH`, set `bin` in the matching `[transport.NAME]` table. On Windows, the app
@@ -196,9 +226,9 @@ The main Find, Remove, and Highlight fields accept `|` separated terms. Matching
 
 Configuration is stored using the platform config directory:
 
-- Linux: `~/.config/logfilter/config.toml`
-- Windows: `%APPDATA%/logfilter/config/config.toml`
-- macOS: `~/Library/Application Support/logfilter/config.toml`
+- Linux: `~/.config/halogcat/config.toml`
+- Windows: `%APPDATA%/halogcat/config/config.toml`
+- macOS: `~/Library/Application Support/halogcat/config.toml`
 
 Custom fonts can be dropped into the `fonts` subdirectory under the same config directory. The app loads `.ttf`, `.otf`, `.ttc`, and `.otc` files at startup and exposes them in the Format > Font menu.
 
@@ -243,8 +273,8 @@ patterns = [
 
 - `transport.bin` is the executable. Fixed `transport.args` are inserted before the device
   selector; `list_args` enumerates devices, and `device_flag` precedes the selected
-  serial. `list_format` is `table` (serial/state tables such as adb) or `lines`
-  (one device id per line). `stdout_error_prefixes` and `list_ignore_prefixes`
+  serial. `list_format` is `table` (serial/state tables such as adb), `lines`
+  (one device ID per line) or `flutter` (SDK device JSON). When set, `list_bin` runs separately with only `list_args`. `stdout_error_prefixes` and `list_ignore_prefixes`
   handle connector-specific status lines.
 - `platform.name` is the display name and `platform.transport` references a transport
   key. A command string is split into argv using shell quoting rules but is not run
@@ -295,7 +325,7 @@ cargo fmt --check
 Enable tracing logs with `RUST_LOG`, for example:
 
 ```sh
-RUST_LOG=logfilter=debug cargo run
+RUST_LOG=halogcat=debug cargo run
 ```
 
 ## License

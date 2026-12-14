@@ -1,3 +1,6 @@
+mod completion;
+mod device;
+mod workspace;
 use crate::capture_session::{CaptureSession, Event as CaptureEvent, StartError, StartOptions};
 use crate::config::{self, parse_color, Config};
 use crate::filter::{FilterSpec, WorkBudget};
@@ -15,7 +18,7 @@ use crate::paged_file;
 use crate::recording;
 #[cfg(test)]
 use crate::recording::Recording;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::transport::Transport;
 use crate::transport::{self, TransportConfig};
 use anyhow::{anyhow, Result};
@@ -30,6 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
+pub use workspace::Workspace;
 
 /// Result of a background `save_filtered()` export.
 enum SaveOutcome {
@@ -63,8 +67,16 @@ struct DeviceRefresh {
 
 // Reserve a group's measured size before rendering it so a wrapped parent can
 // move the whole group to the next line rather than clip its final controls.
+fn pane_id(pane: u64, key: &str) -> egui::Id {
+    if pane == 0 {
+        egui::Id::unique(key)
+    } else {
+        egui::Id::unique((pane, key))
+    }
+}
+
 fn toolbar_group(ui: &mut egui::Ui, salt: &str, estimate: f32, add: impl FnOnce(&mut egui::Ui)) {
-    let id = egui::Id::unique(salt);
+    let id = ui.scope_id().with(salt);
     let width = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(estimate);
     let response = ui.allocate_ui_with_layout(
         egui::vec2(width, ui.spacing().interact_size.y),
@@ -91,13 +103,13 @@ fn filter_edit(
     enabled: &mut bool,
     text: &mut String,
     label: &str,
-    id: &str,
+    id: egui::Id,
     width: f32,
 ) -> bool {
     let toggled = ui.checkbox(enabled, label).changed();
     let response = ui.add(
         egui::TextEdit::singleline(text)
-            .id(egui::Id::unique(id))
+            .id(id)
             .font(FontId::monospace(13.0))
             .desired_width(width),
     );
@@ -107,6 +119,14 @@ fn filter_edit(
 }
 
 pub struct App {
+    pane: u64,
+    compact: bool,
+    compact_override: Option<bool>,
+    show_filters: bool,
+    device: device::Device,
+    completion: bool,
+    cache_divisor: u64,
+    others: Vec<PathBuf>,
     pub cfg: Config,
     pub model: LogView,
     pub status: String,
@@ -222,7 +242,11 @@ pub struct App {
 }
 
 pub struct UiState {
-    // Text filters (bottom search bar)
+    bindings: crate::query::Bindings,
+    query_text: String,
+    query: Option<crate::query::Query>,
+    query_error: Option<String>,
+    // Additional text filters
     pub find: String,
     pub find_on: bool,
     pub remove: String,
@@ -301,7 +325,12 @@ pub struct PickerState {
 
 impl UiState {
     fn from_config(cfg: &Config) -> Self {
+        let parsed = crate::query::Query::compile(&cfg.filters.query);
         Self {
+            bindings: Default::default(),
+            query_text: cfg.filters.query.clone(),
+            query_error: parsed.as_ref().err().cloned(),
+            query: parsed.ok().flatten(),
             find: cfg.filters.find.clone(),
             find_on: cfg.filters.find_on.unwrap_or(!cfg.filters.find.is_empty()),
             remove: cfg.filters.remove.clone(),
@@ -358,9 +387,45 @@ impl UiState {
         }
     }
 
+    fn bind_query(&mut self) {
+        if let Some(q) = &mut self.query {
+            q.bind(&self.bindings);
+        }
+    }
+
+    fn active_query(&self) -> &str {
+        self.query.as_ref().map_or("", crate::query::Query::source)
+    }
+
+    // Keep the last valid filter active while the user edits or fixes an error.
+    fn apply_query(&mut self, history: &mut Vec<String>) -> bool {
+        match crate::query::Query::compile(&self.query_text) {
+            Ok(mut query) => {
+                if let Some(q) = &mut query {
+                    self.bindings.now = None;
+                    q.bind(&self.bindings);
+                }
+                self.query_error = None;
+                let changed = query != self.query;
+                self.query = query;
+                let active = self.active_query();
+                if !active.is_empty() {
+                    history.retain(|s| s != active);
+                    history.insert(0, active.to_owned());
+                    history.truncate(20);
+                }
+                changed
+            }
+            Err(e) => {
+                self.query_error = Some(e);
+                false
+            }
+        }
+    }
+
     fn to_filter_spec(&self) -> FilterSpec {
         FilterSpec {
-            query: None,
+            query: self.query.clone(),
             flutter: None,
             process: None,
             allowed_levels: self.allowed_levels,
@@ -382,6 +447,7 @@ impl UiState {
     }
 
     fn write_back(&self, cfg: &mut Config) {
+        cfg.filters.query = self.active_query().to_owned();
         cfg.filters.find = self.find.clone();
         cfg.filters.remove = self.remove.clone();
         cfg.filters.highlight = self.highlight.clone();
@@ -424,10 +490,14 @@ impl App {
             save_allowed,
             unreadable,
         } = loaded;
-        // Fill missing glyphs (notably CJK) from installed system fonts on demand.
-        ctx.add_font_provider(Arc::new(
-            egui_system_font_provider::SystemFontProvider::new(),
-        ));
+        // Install the provider once per native context, even in split views.
+        let installed = egui::Id::unique("halogcat_fonts");
+        if !ctx.data(|d| d.get_temp::<bool>(installed).unwrap_or(false)) {
+            ctx.data_mut(|d| d.insert_temp(installed, true));
+            ctx.add_font_provider(Arc::new(
+                egui_system_font_provider::SystemFontProvider::new(),
+            ));
+        }
         apply_theme(ctx, &cfg.view.theme);
         tune_table_visuals(ctx);
         init_i18n();
@@ -494,6 +564,14 @@ impl App {
             model.set_parser(parser);
         }
         let mut app = Self {
+            pane: 0,
+            compact: false,
+            compact_override: None,
+            show_filters: true,
+            device: device::Device::default(),
+            completion: false,
+            cache_divisor: 1,
+            others: Vec::new(),
             platform_error,
             field_widths: std::collections::HashMap::new(),
             cfg,
@@ -621,6 +699,7 @@ impl App {
         // background load — avoids TOCTOU (open-to-use race) and eliminates the
         // duplicate open in the reader thread.
         let mut file = std::fs::File::open(path)?;
+        self.device.cancel_retry();
         if allow_paged
             && paged_file::should_page_with_fields(
                 path,
@@ -726,6 +805,9 @@ impl App {
         self.stop_session();
         self.retire_recording();
         self.poll_recording();
+        // A PID from a saved file can belong to a different device or boot.
+        self.ui.bindings.processes = Default::default();
+        self.ui.bind_query();
 
         let epoch =
             self.model
@@ -758,6 +840,9 @@ impl App {
         self.stop_session();
         self.retire_recording();
         self.poll_recording();
+        // A PID from a saved file can belong to a different device or boot.
+        self.ui.bindings.processes = Default::default();
+        self.ui.bind_query();
         let source_changed = self.model.read_recover().file_path.as_deref() != Some(path);
         self.model
             .replace_source(Some(path.to_path_buf()), Some(LogFormat::Unknown), |_| {});
@@ -1201,6 +1286,10 @@ impl App {
             self.status = missing_transport_error(&self.transport);
             return;
         };
+        let target = self.online_target();
+        if let Some((_, serial)) = target {
+            self.selected_device = serial;
+        }
         let result = start(
             &mut self.capture,
             StartOptions {
@@ -1224,12 +1313,16 @@ impl App {
         match result {
             Ok(()) => {
                 self.paged = None;
+                self.device.capture_started();
+                self.ui.bindings.processes = self.device.processes.clone();
+                self.ui.bind_query();
                 self.record_full_reported = false;
                 self.reset_row_view();
                 self.notify_filter();
                 self.status = tr!("status_dev_started", { tool: self.transport_binary(), cmd: &self.selected_cmd });
             }
             Err(StartError::Recording(e)) => {
+                self.device.cancel_retry();
                 self.status = tr!("status_recording_failed", { e: &e.to_string() })
             }
             Err(StartError::Device(e)) => {
@@ -1238,6 +1331,7 @@ impl App {
         }
     }
     fn stop_session(&mut self) {
+        self.device.cancel_retry();
         if self.capture.stop() {
             self.status = tr!("status_dev_stopped", { tool: self.transport_binary() });
         }
@@ -1266,8 +1360,17 @@ impl App {
     fn retire_recording(&mut self) {
         self.capture.retire(&self.model);
     }
+    fn id(&self, key: &str) -> egui::Id {
+        pane_id(self.pane, key)
+    }
+
+    fn preview_budget(&self) -> u64 {
+        (memory::preview_budget(self.cfg.recording.cache_mib, self.log_budget) / self.cache_divisor)
+            .max(1024 * 1024)
+    }
+
     fn poll_recording(&mut self) {
-        let budget = memory::preview_budget(self.cfg.recording.cache_mib, self.log_budget);
+        let budget = self.preview_budget();
         let update = self.capture.poll(&self.model, budget);
         if update.evicted {
             self.reset_row_view();
@@ -1357,8 +1460,15 @@ impl App {
             .map(|platform| platform.transport.clone())
             .unwrap_or_else(|| self.cfg.device.transport.clone());
         let commands = self.cfg.commands_for(&platform);
+        let switching = platform != self.cfg.view.platform;
+        let remembered = self.cfg.device.selections.get(&platform).cloned();
         let command = requested_command.unwrap_or_else(|| {
-            if commands.contains(&self.selected_cmd) {
+            if let Some((command, _)) = remembered
+                .as_ref()
+                .filter(|(cmd, _)| switching && commands.contains(cmd))
+            {
+                command.clone()
+            } else if commands.contains(&self.selected_cmd) {
                 self.selected_cmd.clone()
             } else {
                 commands.first().cloned().unwrap_or_default()
@@ -1373,9 +1483,21 @@ impl App {
             .map_err(|e| anyhow!(e))?;
         let path = self.model.read_recover().file_path.clone();
         self.capture.reparse(&self.model, parser)?;
+        self.device.cancel_retry();
         // A failed reopen must not later publish pages parsed with the old rules.
         self.paged = None;
         let transport_changed = self.transport != transport;
+        if switching {
+            self.clear_app_selection();
+            let target = remembered.map(|(_, d)| d).unwrap_or_default();
+            self.cfg.device.selections.insert(
+                self.cfg.view.platform.clone(),
+                (
+                    self.selected_cmd.clone(),
+                    std::mem::replace(&mut self.selected_device, target),
+                ),
+            );
+        }
         self.cfg.view.platform = platform;
         self.cfg.device.transport = transport.clone();
         self.cfg.device.selected_cmd = command.clone();
@@ -1387,8 +1509,7 @@ impl App {
             .then(|| missing_transport_error(&self.transport));
         self.reset_row_view();
         self.reset_column_filters();
-        if transport_changed {
-            self.selected_device.clear();
+        if transport_changed || switching {
             self.devices.clear();
             self.refresh_devices(self.ctx.clone());
         }
@@ -1413,6 +1534,9 @@ impl App {
             .collect()
     }
     fn column_visible(&self, key: &str) -> bool {
+        if self.compact && !matches!(key, "level" | "time" | "tag" | "process" | "message") {
+            return false;
+        }
         self.ui
             .column_visible(&self.cfg.view.platform, &self.selected_cmd, key)
     }
@@ -1541,22 +1665,26 @@ impl App {
     /// and is genuinely distinct: it is the normal "save under a new name" case,
     /// and there is nothing there to overwrite.
     fn view_file_is(&self, dest: &Path) -> DestCheck {
-        let Some(viewed) = self.model.read_recover().file_path.clone() else {
+        let viewed = self.model.read_recover().file_path.clone();
+        if viewed.is_none() && self.others.is_empty() {
             return DestCheck::Distinct;
-        };
+        }
         let dest_file = match std::fs::File::open(dest) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return DestCheck::Distinct,
             Err(_) => return DestCheck::Unverifiable,
         };
-        let Ok(viewed_file) = std::fs::File::open(&viewed) else {
-            return DestCheck::Unverifiable;
-        };
-        match crate::io::same_file(&dest_file, &viewed_file) {
-            Ok(true) => DestCheck::SameAsViewed,
-            Ok(false) => DestCheck::Distinct,
-            Err(_) => DestCheck::Unverifiable,
+        for viewed in viewed.iter().chain(&self.others) {
+            let Ok(viewed_file) = std::fs::File::open(viewed) else {
+                return DestCheck::Unverifiable;
+            };
+            match crate::io::same_file(&dest_file, &viewed_file) {
+                Ok(true) => return DestCheck::SameAsViewed,
+                Ok(false) => {}
+                Err(_) => return DestCheck::Unverifiable,
+            }
         }
+        DestCheck::Distinct
     }
 
     fn recording_destination_is_protected(&self, dest: &Path) -> bool {
@@ -2090,6 +2218,11 @@ impl App {
         let cmd = Modifiers::COMMAND;
         let shortcut = |key| KeyboardShortcut::new(cmd, key);
 
+        if ctx.input_mut(|i| i.consume_shortcut(&shortcut(Key::F))) {
+            ctx.memory_mut(|m| m.request_focus(pane_id(self.pane, "logcat_query")));
+            return;
+        }
+
         // egui/winit deliver Ctrl/Cmd+C as a semantic egui::Event::Copy, not a
         // Key::C press — so matching a Key::C keyboard shortcut never fires on the
         // real app (notably on Windows). Detect the Copy event instead.
@@ -2104,6 +2237,16 @@ impl App {
         // No field focused: Ctrl/Cmd+C copies the selected log row(s). (Clicking a
         // row clears field focus, so the common "select row → copy" path lands
         // here.)
+        for (key, forward) in [(Key::ArrowUp, false), (Key::ArrowDown, true)] {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, key)) {
+                self.jump_stack(forward);
+                return;
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+            self.show_detail();
+            return;
+        }
         if copy_event {
             if !self.selected_rows.is_empty() {
                 self.copy_selected_row();
@@ -2312,7 +2455,7 @@ impl App {
         let mut close = false;
         let mut changed = false;
 
-        let area_resp = egui::Area::new(egui::Id::unique("column_picker"))
+        let area_resp = egui::Area::new(pane_id(self.pane, "column_picker"))
             .order(egui::Order::Foreground)
             .fixed_pos(picker.anchor + egui::vec2(0.0, 4.0))
             .show(ctx, |ui| {
@@ -2437,6 +2580,17 @@ fn apply_theme(ctx: &egui::Context, theme: &str) {
 
 fn tune_table_visuals(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
+        let v = &mut style.visuals;
+        if v.dark_mode {
+            v.panel_fill = Color32::from_rgb(29, 33, 40);
+            v.window_fill = Color32::from_rgb(36, 41, 50);
+            v.extreme_bg_color = Color32::from_rgb(19, 23, 30);
+            v.faint_bg_color = Color32::from_rgb(33, 38, 46);
+            v.selection.bg_fill = Color32::from_rgb(43, 67, 98);
+            v.widgets.inactive.bg_fill = Color32::from_rgb(48, 55, 66);
+        } else {
+            v.selection.bg_fill = Color32::from_rgb(201, 224, 252);
+        }
         style.visuals.widgets.hovered.expansion = 0.0;
         style.interaction.selectable_labels = false;
     });
@@ -2534,6 +2688,25 @@ fn fit_middle(ui: &egui::Ui, s: &str, max_width: f32) -> String {
         }
     }
     best
+}
+
+/// Stable across sessions, with bounded work even for malformed long tags.
+fn tag_color(tag: &str, dark: bool) -> Color32 {
+    let palette = if dark {
+        [
+            0x85caff, 0xc3a6ff, 0x79d8be, 0xf4adcf, 0x94d5ed, 0xeec180, 0xa8db92,
+        ]
+    } else {
+        [
+            0x0759a0, 0x6943af, 0x007258, 0xa6306c, 0x006980, 0x915900, 0x3f701e,
+        ]
+    };
+    let hash = tag
+        .bytes()
+        .take(128)
+        .fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b.into()));
+    let rgb: u32 = palette[hash as usize % palette.len()];
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
 fn level_color(lv: LevelMask, colors: &[Color32; 6]) -> Color32 {
@@ -2891,13 +3064,12 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+impl App {
+    fn pump(&mut self, ctx: &egui::Context, standalone: bool) {
         // Collect even already-finished errors before deciding whether native
         // close is safe; otherwise the error dialog is bypassed entirely.
         self.poll_recording();
-        if ctx.input(|i| i.viewport().close_requested()) && !self.close_ready {
+        if standalone && ctx.input(|i| i.viewport().close_requested()) && !self.close_ready {
             let close = self.capture.close_state();
             if !close.finished || self.save_result_rx.is_some() || close.error.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2912,6 +3084,7 @@ impl eframe::App for App {
         self.poll_save_result();
 
         self.poll_device_refresh();
+        self.poll_tools();
         self.poll_paged();
 
         // A followed file was rotated/truncated: reload it from scratch. Taken
@@ -2971,7 +3144,7 @@ impl eframe::App for App {
             self.status = tr!("status_load_truncated", { e: &msg });
         }
 
-        if self.closing {
+        if standalone && self.closing {
             let close = self.capture.close_state();
             let saving = self.save_result_rx.is_some();
             if close.finished && !saving && close.error.is_none() {
@@ -2984,7 +3157,7 @@ impl eframe::App for App {
                 if let Some(error) = &close.error {
                     egui::Window::new(tr!("close"))
                         .collapsible(false)
-                        .show(&ctx, |ui| {
+                        .show(ctx, |ui| {
                             ui.label(error);
                             if ui
                                 .add_enabled(
@@ -3004,18 +3177,35 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
-        self.handle_shortcuts(&ctx);
+    }
+
+    fn render(&mut self, ui: &mut egui::Ui, focused: bool) {
+        let ctx = ui.ctx().clone();
+        self.compact = self
+            .compact_override
+            .unwrap_or(self.pane != 0 && ui.available_width() < 865.)
+            && self
+                .ui
+                .column_visible(&self.cfg.view.platform, &self.selected_cmd, "message")
+            && self.column_keys().iter().any(|k| k == "message");
+        if focused {
+            self.handle_shortcuts(&ctx);
+        }
         self.ui_menu_bar(ui);
         self.ui_config_recovery(&ctx);
         self.ui_options_panel(ui);
         self.ui_status_bar(ui);
         self.ui_indicator(ui);
         self.ui_table(ui);
+        self.tool_windows(&ctx);
         // Column picker popup (Excel-style) — an Area, shown on the context.
         self.render_picker(&ctx);
         self.ui_about(&ctx);
 
         // Drag-drop
+        if !focused {
+            return;
+        }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if let Some(first) = dropped.first().map(|f| f.path().to_path_buf()) {
             if let Err(e) = self.open_file(&first) {
@@ -3023,7 +3213,12 @@ impl eframe::App for App {
             }
         }
     }
-
+}
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.pump(ui.ctx(), true);
+        self.render(ui, true);
+    }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if !self.config_save_allowed {
             return;
@@ -3103,7 +3298,7 @@ impl App {
         // Use a regular Window so the dialog gets the standard title-bar close
         // button, but put it above an interactive modal backdrop to block the
         // underlying UI.
-        let id = egui::Id::unique("about_dialog");
+        let id = pane_id(self.pane, "about_dialog");
         let was_open = ctx.data(|data| data.get_temp::<bool>(id.with("was_open")).unwrap_or(false));
         let backdrop_id = id.with("about_backdrop");
         let layer = egui::LayerId::new(egui::Order::Foreground, backdrop_id);
@@ -3135,8 +3330,8 @@ impl App {
                 ui.heading("HALogcat");
                 ui.label(format!("v{}", env!("CARGO_PKG_VERSION")));
                 ui.hyperlink_to(
-                    "https://github.com/sophimp/HALogcat",
                     "github.com/sophimp/HALogcat",
+                    "https://github.com/sophimp/HALogcat",
                 );
             });
 
@@ -3168,6 +3363,24 @@ impl App {
         let mut encoding_changed = false;
         egui::Panel::top("menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
+                if self.pane != 0 {
+                    let enabled = self.ui.find_on
+                        || self.ui.remove_on
+                        || self.ui.highlight_on
+                        || self.ui.bookmarks_only;
+                    ui.toggle_value(
+                        &mut self.show_filters,
+                        format!(
+                            "{}{}",
+                            tr!("extra_filters"),
+                            if enabled { " •" } else { "" }
+                        ),
+                    );
+                    if ui.selectable_label(self.compact, tr!("compact")).clicked() {
+                        self.compact_override = Some(!self.compact);
+                    }
+                    ui.separator();
+                }
                 ui.menu_button(tr!("m_file"), |ui| {
                     if ui.button(tr!("open")).clicked() {
                         if let Some(path) = rfd::FileDialog::new().pick_file() {
@@ -3380,96 +3593,225 @@ impl App {
         }
     }
 
+    fn query_bar(&mut self, ui: &mut egui::Ui) -> bool {
+        let query_id = self.id("logcat_query");
+        if ui.memory(|m| m.has_focus(query_id))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Space))
+        {
+            self.completion = !self.completion;
+        }
+        let filters = &mut self.cfg.filters;
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            ui.strong(tr!("query_label"))
+                .on_hover_text(tr!("query_help"));
+            let width = (ui.available_width() - 250.0).max(45.0);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.ui.query_text)
+                    .id(pane_id(self.pane, "logcat_query"))
+                    .font(FontId::monospace(14.0))
+                    .hint_text(tr!("query_example"))
+                    .desired_width(width),
+            );
+            if edit.changed() {
+                self.ui.query_error = None;
+                self.completion = !self.ui.query_text.ends_with(' ')
+                    && (self.completion || self.ui.query_text.ends_with(':'));
+                apply = self.ui.query_text.trim().is_empty();
+            }
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                apply = true;
+            }
+            if ui
+                .button("…")
+                .on_hover_text(tr!("clear_query_tip"))
+                .clicked()
+            {
+                self.completion = !self.completion;
+            }
+            let pending = self.ui.query_text.trim() != self.ui.active_query();
+            let mut button = egui::Button::new(tr!("query_apply"));
+            if pending {
+                button = button.fill(ui.visuals().selection.bg_fill);
+            }
+            apply |= ui.add(button).on_hover_text(tr!("query_help")).clicked();
+            if ui.button("×").on_hover_text(tr!("query_clear")).clicked() {
+                self.ui.query_text.clear();
+                apply = true;
+            }
+            let active = self.ui.active_query();
+            let pinned = filters.favorites.iter().any(|s| s == active);
+            if ui
+                .add_enabled(
+                    !pending && !active.is_empty(),
+                    egui::Button::new(if pinned { "★" } else { "☆" }),
+                )
+                .on_hover_text(tr!("query_star"))
+                .clicked()
+            {
+                if pinned {
+                    filters.favorites.retain(|s| s != active);
+                } else {
+                    filters.favorites.insert(0, active.to_owned());
+                }
+            }
+            ui.menu_button(tr!("query_history"), |ui| {
+                ui.set_max_width(490.0);
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for (heading, list) in [
+                            (tr!("query_favorites"), &filters.favorites),
+                            (tr!("query_history"), &filters.history),
+                        ] {
+                            if !list.is_empty() {
+                                ui.strong(heading);
+                                for text in list {
+                                    if ui
+                                        .selectable_label(text == self.ui.active_query(), text)
+                                        .clicked()
+                                    {
+                                        self.ui.query_text.clone_from(text);
+                                        apply = true;
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
+                            }
+                        }
+                        if ui.button(tr!("query_forget")).clicked() {
+                            filters.history.clear();
+                            ui.close();
+                        }
+                    });
+            });
+            ui.menu_button("?", |ui| {
+                ui.label(tr!("query_help"));
+                for sample in [
+                    "level:WARN -tag:Choreographer",
+                    "(tag:OkHttp | tag:Network) & level:ERROR",
+                    "is:crash | is:stacktrace",
+                    "framework:flutter",
+                    "process=:Runner",
+                    "domain:A06666",
+                    r#"message~:"timeout|failed""#,
+                ] {
+                    if ui.button(egui::RichText::new(sample).monospace()).clicked() {
+                        self.ui.query_text = sample.into();
+                        apply = true;
+                        ui.close();
+                    }
+                }
+            });
+        });
+        let changed = apply && self.ui.apply_query(&mut filters.history);
+        if apply {
+            self.completion = false;
+        }
+        if self.completion {
+            self.complete_query(ui);
+        }
+        if let Some(error) = &self.ui.query_error {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("{}  {}", tr!("query_invalid"), error),
+            );
+        }
+        changed
+    }
+
     fn ui_options_panel(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut dirty = false;
         let mut goto_target: Option<usize> = None;
         egui::Panel::top("options").show(ui, |ui| {
-            // Account for translated labels, active fonts and widget spacing.
-            let widths = [
-                tr!("find"),
-                tr!("remove"),
-                tr!("highlight"),
-                tr!("bookmarks_only"),
-            ]
-            .map(|label| filter_checkbox_width(ui, &label));
-            let gap = ui.spacing().item_spacing.x;
-            let fixed = widths.iter().sum::<f32>() + gap * 7.0;
-            if ui.available_width() >= fixed + 3.0 * 180.0 {
-                let width = (ui.available_width() - fixed) / 3.0;
-                ui.horizontal(|ui| {
-                    dirty |= filter_edit(
-                        ui,
-                        &mut self.ui.find_on,
-                        &mut self.ui.find,
-                        &tr!("find"),
-                        "filter_find_edit",
-                        width,
-                    );
-                    dirty |= filter_edit(
-                        ui,
-                        &mut self.ui.remove_on,
-                        &mut self.ui.remove,
-                        &tr!("remove"),
-                        "filter_remove_edit",
-                        width,
-                    );
-                    // Highlight is visual only; do not refilter or drop selection.
-                    filter_edit(
-                        ui,
-                        &mut self.ui.highlight_on,
-                        &mut self.ui.highlight,
-                        &tr!("highlight"),
-                        "filter_highlight_edit",
-                        width,
-                    );
-                    dirty |= ui
-                        .checkbox(&mut self.ui.bookmarks_only, tr!("bookmarks_only"))
-                        .on_hover_text(tr!("bookmarks_only_hover"))
-                        .changed();
-                });
-            } else {
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - widths[0] - gap).max(40.0);
-                    dirty |= filter_edit(
-                        ui,
-                        &mut self.ui.find_on,
-                        &mut self.ui.find,
-                        &tr!("find"),
-                        "filter_find_edit",
-                        width,
-                    );
-                });
-                ui.horizontal_wrapped(|ui| {
-                    let fixed = widths[1] + widths[2] + widths[3] + gap * 5.0;
-                    let width = ((ui.available_width() - fixed) / 2.0).max(80.0);
+            dirty |= self.query_bar(ui);
+            if self.show_filters {
+                // Account for translated labels, active fonts and widget spacing.
+                let widths = [
+                    tr!("find"),
+                    tr!("remove"),
+                    tr!("highlight"),
+                    tr!("bookmarks_only"),
+                ]
+                .map(|label| filter_checkbox_width(ui, &label));
+                let gap = ui.spacing().item_spacing.x;
+                let fixed = widths.iter().sum::<f32>() + gap * 7.0;
+                if ui.available_width() >= fixed + 3.0 * 180.0 {
+                    let width = (ui.available_width() - fixed) / 3.0;
                     ui.horizontal(|ui| {
+                        dirty |= filter_edit(
+                            ui,
+                            &mut self.ui.find_on,
+                            &mut self.ui.find,
+                            &tr!("find"),
+                            pane_id(self.pane, "filter_find_edit"),
+                            width,
+                        );
                         dirty |= filter_edit(
                             ui,
                             &mut self.ui.remove_on,
                             &mut self.ui.remove,
                             &tr!("remove"),
-                            "filter_remove_edit",
+                            pane_id(self.pane, "filter_remove_edit"),
                             width,
                         );
-                    });
-                    ui.horizontal(|ui| {
+                        // Highlight is visual only; do not refilter or drop selection.
                         filter_edit(
                             ui,
                             &mut self.ui.highlight_on,
                             &mut self.ui.highlight,
                             &tr!("highlight"),
-                            "filter_highlight_edit",
+                            pane_id(self.pane, "filter_highlight_edit"),
+                            width,
+                        );
+                        dirty |= ui
+                            .checkbox(&mut self.ui.bookmarks_only, tr!("bookmarks_only"))
+                            .on_hover_text(tr!("bookmarks_only_hover"))
+                            .changed();
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        let width = (ui.available_width() - widths[0] - gap).max(40.0);
+                        dirty |= filter_edit(
+                            ui,
+                            &mut self.ui.find_on,
+                            &mut self.ui.find,
+                            &tr!("find"),
+                            pane_id(self.pane, "filter_find_edit"),
                             width,
                         );
                     });
-                    dirty |= ui
-                        .checkbox(&mut self.ui.bookmarks_only, tr!("bookmarks_only"))
-                        .on_hover_text(tr!("bookmarks_only_hover"))
-                        .changed();
-                });
+                    ui.horizontal_wrapped(|ui| {
+                        let fixed = widths[1] + widths[2] + widths[3] + gap * 5.0;
+                        let width = ((ui.available_width() - fixed) / 2.0).max(80.0);
+                        ui.horizontal(|ui| {
+                            dirty |= filter_edit(
+                                ui,
+                                &mut self.ui.remove_on,
+                                &mut self.ui.remove,
+                                &tr!("remove"),
+                                pane_id(self.pane, "filter_remove_edit"),
+                                width,
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            filter_edit(
+                                ui,
+                                &mut self.ui.highlight_on,
+                                &mut self.ui.highlight,
+                                &tr!("highlight"),
+                                pane_id(self.pane, "filter_highlight_edit"),
+                                width,
+                            );
+                        });
+                        dirty |= ui
+                            .checkbox(&mut self.ui.bookmarks_only, tr!("bookmarks_only"))
+                            .on_hover_text(tr!("bookmarks_only_hover"))
+                            .changed();
+                    });
+                }
             }
-
             // Capture/navigation row. Keep labels and their controls together when wrapping.
             // The platform owns
             // its transport, so there is no separate automatic mode or transport picker.
@@ -3477,7 +3819,7 @@ impl App {
                 if let Some(error) = &self.platform_error {
                     ui.colored_label(Color32::RED, error);
                 }
-                toolbar_group(ui, "capture_platform", 150.0, |ui| {
+                toolbar_group(ui, "capture_platform", 218.0, |ui| {
                     let mut selected = self.cfg.view.platform.clone();
                     let platform_name = |name: &str| {
                         self.cfg
@@ -3492,9 +3834,11 @@ impl App {
                             })
                             .unwrap_or_else(|| name.to_owned())
                     };
-                    egui::ComboBox::from_id_salt("log_platform")
-                        .selected_text(platform_name(&selected))
-                        .show_ui(ui, |ui| {
+                    // A platform change reparses the current source. Never relabel
+                    // an active ADB stream as HiLog (or vice versa).
+                    let running = self.capture.status().running;
+                    ui.add_enabled_ui(!running, |ui| {
+                        if self.cfg.platforms.len() <= 2 {
                             for name in self.cfg.platforms.keys() {
                                 ui.selectable_value(
                                     &mut selected,
@@ -3502,17 +3846,40 @@ impl App {
                                     platform_name(name),
                                 );
                             }
-                        });
+                        } else {
+                            egui::ComboBox::from_id_salt("log_platform")
+                                .selected_text(platform_name(&selected))
+                                .show_ui(ui, |ui| {
+                                    for name in self.cfg.platforms.keys() {
+                                        ui.selectable_value(
+                                            &mut selected,
+                                            name.clone(),
+                                            platform_name(name),
+                                        );
+                                    }
+                                });
+                        }
+                    })
+                    .response
+                    .on_disabled_hover_text(tr!("stop_to_switch"));
                     if selected != self.cfg.view.platform {
                         if let Err(error) = self.select_platform(selected) {
                             self.platform_error = Some(error.to_string());
                         }
                     }
-                    ui.label(self.transport_binary());
+                    let bin = self.transport_binary();
+                    let short = std::path::Path::new(&bin)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(&bin);
+                    ui.label(short).on_hover_text(&bin);
                 });
                 let running = self.capture.status().running;
                 ui.separator();
                 toolbar_group(ui, "capture_command", 300.0, |ui| {
+                    if running {
+                        ui.disable();
+                    }
                     let cmds = self.cfg.commands_for(&self.cfg.view.platform);
                     let mut command = self.selected_cmd.clone();
                     ui.label(tr!("cmd"));
@@ -3535,6 +3902,9 @@ impl App {
                     }
                 });
                 toolbar_group(ui, "capture_device", 240.0, |ui| {
+                    if running {
+                        ui.disable();
+                    }
                     ui.label(tr!("device"));
                     let devices = self.devices.clone();
                     egui::ComboBox::from_id_salt("device")
@@ -3633,6 +4003,7 @@ impl App {
                     }
                 });
             });
+            self.device_bar(ui);
             if let Some(paged) = &self.paged {
                 let progress = paged.progress();
                 let current = progress.page;
@@ -3920,6 +4291,12 @@ impl App {
             let highlight_tokens: &[String] = &self.cached_highlight_tokens;
             let find_tokens: &[String] = &self.cached_find_tokens;
 
+            let dark = ui.visuals().dark_mode;
+            let metadata = if dark {
+                Color32::from_rgb(153, 169, 189)
+            } else {
+                Color32::from_rgb(79, 97, 119)
+            };
             let column_keys = self.column_keys();
             let cols_show: Vec<(bool, String, f32)> = column_keys
                 .iter()
@@ -3967,7 +4344,7 @@ impl App {
             if let Some(scroll_to) = self.pending_scroll.take() {
                 table = table.scroll_to_row(scroll_to, Some(egui::Align::Center));
             }
-            let sel = self.selected_rows.clone();
+            let sel = &self.selected_rows;
 
             let model = self.model.read_recover();
             let show_empty_shortcuts = model.entries.is_empty();
@@ -4114,7 +4491,7 @@ impl App {
                         // Render each cell with the configured monospace font so
                         // View → Font size affects *every* column, not just Tag/Message.
                         // truncate() keeps every cell on a single line (… on overflow).
-                        let render = |ui: &mut egui::Ui, s: &str| {
+                        let render = |ui: &mut egui::Ui, s: &str, col: Color32| {
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(s).font(font.clone()).color(col),
@@ -4130,37 +4507,37 @@ impl App {
                             match key.as_str() {
                                 "line" => {
                                     row.col(|ui| {
-                                        render(ui, &e.line_no.to_string());
+                                        render(ui, &e.line_no.to_string(), metadata);
                                     });
                                 }
                                 "date" => {
                                     row.col(|ui| {
-                                        render(ui, e.date());
+                                        render(ui, e.date(), metadata);
                                     });
                                 }
                                 "time" => {
                                     row.col(|ui| {
-                                        render(ui, e.time());
+                                        render(ui, e.time(), metadata);
                                     });
                                 }
                                 "level" => {
                                     row.col(|ui| {
-                                        render(ui, &self.cell_text(e, "level"));
+                                        render(ui, &self.cell_text(e, "level"), col);
                                     });
                                 }
                                 "pid" => {
                                     row.col(|ui| {
-                                        render(ui, e.pid());
+                                        render(ui, e.pid(), metadata);
                                     });
                                 }
                                 "tid" => {
                                     row.col(|ui| {
-                                        render(ui, e.tid());
+                                        render(ui, e.tid(), metadata);
                                     });
                                 }
                                 "uid" => {
                                     row.col(|ui| {
-                                        render(ui, e.uid());
+                                        render(ui, e.uid(), metadata);
                                     });
                                 }
                                 "tag" => {
@@ -4173,13 +4550,13 @@ impl App {
                                                 e.tag(),
                                                 highlight_tokens,
                                                 find_tokens,
-                                                col,
+                                                tag_color(e.tag(), dark),
                                                 font.clone(),
                                                 highlight_palette,
                                             );
                                             ui.add(egui::Label::new(job).truncate());
                                         } else {
-                                            render(ui, e.tag());
+                                            render(ui, e.tag(), tag_color(e.tag(), dark));
                                         }
                                     });
                                     if alt && resp.clicked() {
@@ -4216,7 +4593,7 @@ impl App {
                                             );
                                             ui.add(egui::Label::new(job).truncate());
                                         } else {
-                                            render(ui, e.message());
+                                            render(ui, e.message(), col);
                                         }
                                     });
                                     // The cell senses clicks (table Sense::click); a plain
@@ -4254,7 +4631,8 @@ impl App {
                                     });
                                 }
                                 _ => {
-                                    let (_, response) = row.col(|ui| render(ui, e.field(key)));
+                                    let (_, response) =
+                                        row.col(|ui| render(ui, e.field(key), metadata));
                                     response.context_menu(|ui| {
                                         if ui.button(tr!("copy_cell")).clicked() {
                                             copy_cell_text = Some(e.field(key).to_owned());
@@ -4551,7 +4929,7 @@ mod tests {
         std::fs::remove_file(new_path).unwrap();
     }
 
-    fn wait_until(ready: impl FnMut() -> bool) {
+    pub(super) fn wait_until(ready: impl FnMut() -> bool) {
         wait_until_with_timeout(Duration::from_secs(5), ready);
     }
 
@@ -6083,13 +6461,16 @@ mod ui_tests {
         assert!(h.get_by_label("↻").rect().max.x <= 650.0);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
-    #[ignore = "Writes native screenshots; run under xvfb-run with --test-threads=1"]
+    #[ignore = "Writes native screenshots. Run with --test-threads=1 and a desktop."]
     fn capture_ui_screenshots() {
+        #[cfg(windows)]
+        use winit::platform::windows::EventLoopBuilderExtWindows as _;
+        #[cfg(target_os = "linux")]
         use winit::platform::x11::EventLoopBuilderExtX11 as _;
         struct ScreenshotApp {
-            app: App,
+            app: Workspace,
             stage: usize,
             frames: usize,
             saved: Arc<std::sync::atomic::AtomicBool>,
@@ -6097,7 +6478,12 @@ mod ui_tests {
         impl eframe::App for ScreenshotApp {
             fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
                 let ctx = ui.ctx().clone();
-                let names = ["wide-dark.png", "wide-light.png", "narrow-dark.png"];
+                let names = [
+                    "wide-dark.png",
+                    "wide-light.png",
+                    "narrow-dark.png",
+                    "split.png",
+                ];
                 if self.saved.swap(false, Ordering::Acquire) {
                     self.stage += 1;
                     self.frames = 0;
@@ -6108,7 +6494,20 @@ mod ui_tests {
                 }
                 if self.frames == 0 {
                     let theme = if self.stage == 1 { "light" } else { "dark" };
-                    apply_theme(&ctx, theme);
+                    self.app.tabs[0].switch_theme(&ctx, theme);
+                    if self.stage == 3 {
+                        self.app.toggle_split();
+                        let right = &mut self.app.tabs[1];
+                        right.selected_device = "Mate 70".into();
+                        right.devices = vec![right.selected_device.clone()];
+                        let mut m = right.model.write_recover();
+                        for i in 0..32 {
+                            let line=format!("12-14 15:42:00.{i:03} 1056 1128 I A06666/ArkUI: Layout finished in {i} ms");
+                            let row = right.model.parser().parse(line, LogFormat::Unknown).0;
+                            m.append(row);
+                        }
+                        m.filtered = (0..32).collect();
+                    }
                     tune_table_visuals(&ctx);
                     let size = if self.stage == 2 {
                         egui::vec2(650.0, 720.0)
@@ -6120,7 +6519,7 @@ mod ui_tests {
                 self.app.ui(ui, frame);
                 self.frames += 1;
                 if self.frames == 30 {
-                    let path = std::path::Path::new("docs/screenshots").join(names[self.stage]);
+                    let path = std::path::Path::new("target/screenshots").join(names[self.stage]);
                     let saved = self.saved.clone();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
                         egui::ScreenshotCallback::new(move |image| {
@@ -6148,7 +6547,7 @@ mod ui_tests {
                 ctx.request_repaint();
             }
         }
-        std::fs::create_dir_all("docs/screenshots").unwrap();
+        std::fs::create_dir_all("target/screenshots").unwrap();
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_inner_size([1536.0, 900.0]),
             event_loop_builder: Some(Box::new(|builder| {
@@ -6160,18 +6559,38 @@ mod ui_tests {
             "HALogcat UI screenshots",
             options,
             Box::new(|cc| {
+                cc.egui_ctx.set_pixels_per_point(1.);
                 let mut app = App::new_for_test(&cc.egui_ctx);
-                inject(&mut app, 40);
+                let mut data = app.model.write_recover();
+                for i in 0..40 {
+                    let (level, tag, message) = match i % 6 {
+                        0 => ("D", "ActivityTask", "Resume MainActivity"),
+                        1 => ("I", "OkHttp", "GET /feed?page=1"),
+                        2 => ("W", "Choreographer", "Skipped 4 frames"),
+                        3 => ("E", "Network", "Request timeout after 3 s"),
+                        4 => ("I", "Repository", "Loaded 18 items from cache"),
+                        _ => ("D", "RenderThread", "Frame rendered in 12 ms"),
+                    };
+                    data.append(
+                        crate::parser::parse_line(format!(
+                            "12-14 15:42:00.{i:03} 3412 3608 {level} {tag}: {message}"
+                        ))
+                        .0,
+                    );
+                }
+                data.filtered = (0..40).collect();
+                drop(data);
                 app.auto_scroll = false;
                 app.selected_rows = HashSet::from([3]);
-                app.ui.highlight = "msg 3".into();
+                app.ui.highlight = "timeout".into();
                 app.ui.highlight_on = true;
+                app.device_refresh = None;
                 app.devices = vec!["Pixel 8".into()];
                 app.selected_device = "Pixel 8".into();
                 app.toggle_bookmark(3);
                 app.toggle_bookmark(12);
                 Ok(Box::new(ScreenshotApp {
-                    app,
+                    app: Workspace::new(app),
                     stage: 0,
                     frames: 0,
                     saved: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -6188,6 +6607,48 @@ mod ui_tests {
             // exercise behavior, and several existing controls have no label.
             .with_accessibility_check(false)
             .build_eframe(|cc| App::new_for_test(&cc.egui_ctx))
+    }
+
+    #[test]
+    fn query_shortcut_submit_and_recovery() {
+        let mut h = harness();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+        h.step();
+        h.event(egui::Event::Text("tag:OkHttp".into()));
+        h.step();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let app = h.state_mut();
+        assert_eq!(app.ui.active_query(), "tag:OkHttp");
+        assert!(!app.model.filter().is_passthrough());
+        app.ui.query_text = "level:invalid".to_owned();
+        assert!(!app.ui.apply_query(&mut app.cfg.filters.history));
+        assert!(app.ui.query_error.is_some());
+        assert_eq!(app.cfg.filters.history, ["tag:OkHttp"]);
+        app.sync_config_from_view();
+        let saved = toml::to_string(&app.cfg).unwrap();
+        let restored = UiState::from_config(&toml::from_str(&saved).unwrap());
+        assert_eq!(restored.active_query(), "tag:OkHttp");
+        app.ui.query_text.clear();
+        assert!(app.ui.apply_query(&mut app.cfg.filters.history));
+        assert!(app.ui.query_error.is_none());
+    }
+
+    #[test]
+    fn switching_platforms_restores_the_previous_device_and_command() {
+        let mut app = App::new_for_test(&egui::Context::default());
+        app.selected_device = "android-1".into();
+        app.select_command("logcat -v brief".into()).unwrap();
+        app.select_platform("harmonyos".into()).unwrap();
+        assert_eq!(app.transport, "hdc");
+        assert!(app.selected_device.is_empty());
+        app.selected_device = "harmony-1".into();
+        app.select_platform("android".into()).unwrap();
+        assert_eq!(app.selected_device, "android-1");
+        assert_eq!(app.selected_cmd, "logcat -v brief");
+        app.select_platform("harmonyos".into()).unwrap();
+        assert_eq!(app.selected_device, "harmony-1");
     }
 
     #[test]
@@ -7365,12 +7826,13 @@ mod ui_tests {
         h.state_mut().toggle_pause();
         h.state_mut().clear();
         std::fs::write(&gate1, b"").unwrap();
-        while !paused_done.exists() {
+        while !paused_done.exists() || state.written.load(Ordering::Acquire) < 13 {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
             h.step();
         }
-        assert_eq!(std::fs::read(&state.path).unwrap(), b"first\n");
+        assert_eq!(std::fs::read(&state.path).unwrap(), b"first\nsecond\n");
+        assert!(h.state().model.read_recover().entries.is_empty());
         h.state_mut().toggle_pause();
         std::fs::write(&gate2, b"").unwrap();
         while !state.finished.load(Ordering::Acquire)
@@ -7380,15 +7842,19 @@ mod ui_tests {
             std::thread::sleep(Duration::from_millis(5));
             h.step();
         }
-        assert_eq!(std::fs::read(&state.path).unwrap(), b"first\nthird\n");
-        while h.state().model.read_recover().entries.is_empty() {
+        assert_eq!(
+            std::fs::read(&state.path).unwrap(),
+            b"first\nsecond\nthird\n"
+        );
+        while h.state().model.read_recover().entries.len() < 2 {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
             h.step();
         }
         let m = h.state().model.read_recover();
-        assert_eq!(m.entries.len(), 1);
-        assert_eq!(m.entries[0].raw(), "third");
+        assert_eq!(m.entries.len(), 2);
+        assert_eq!(m.entries[0].raw(), "second");
+        assert_eq!(m.entries[1].raw(), "third");
         drop(m);
         assert!(state.error.lock_recover().is_none());
         let old_path = state.path.clone();
@@ -7403,7 +7869,7 @@ mod ui_tests {
                 .path,
             old_path
         );
-        assert_eq!(std::fs::read(&old_path).unwrap(), b"first\nthird\n");
+        assert_eq!(std::fs::read(&old_path).unwrap(), b"first\nsecond\nthird\n");
         h.state_mut().stop_session();
         std::fs::remove_file(gate1).unwrap();
         std::fs::remove_file(gate2).unwrap();
@@ -7642,6 +8108,7 @@ mod ui_tests {
         let mut h = harness();
         h.step();
 
+        h.state_mut().ui.bindings.processes = Arc::new([("100".into(), "com.live".into())].into());
         // Write a small threadtime logcat file
         let tmp = std::env::temp_dir().join(format!("lf_open_{}.log", std::process::id()));
         std::fs::write(
@@ -7661,8 +8128,7 @@ mod ui_tests {
             result.err()
         );
 
-        // Give the ingest thread time to process
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        super::tests::wait_until(|| h.state().model.read_recover().entries.len() >= 3);
         h.step();
 
         let m = h.state().model.read_recover();
@@ -7673,6 +8139,7 @@ mod ui_tests {
             m.entries.len()
         );
         assert_eq!(m.file_path.as_ref().unwrap(), &tmp);
+        assert!(h.state().ui.bindings.processes.is_empty());
         assert_eq!(m.entries[0].tag(), "Tag1");
         assert_eq!(m.entries[1].tag(), "Tag2");
         assert_eq!(m.entries[2].level, crate::model::LevelMask::E);
@@ -7690,7 +8157,7 @@ mod ui_tests {
         // test does not depend on CJK fonts being installed on the test host.
         std::fs::write(&tmp, "01-01 10:00:00.000  1  2 I T: café abc\n").unwrap();
         h.state_mut().open_file(&tmp).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        super::tests::wait_until(|| h.state().detected_encoding.lock_recover().is_some());
         h.step();
         let enc = h.state().detected_encoding.lock_recover().clone();
         assert_eq!(

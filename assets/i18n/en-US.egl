@@ -167,7 +167,7 @@ status_config_replace_failed = Could not replace unreadable config: {e}
 status_recording_failed = Recording stopped: {e}
 status_recording_drain_timed_out = Recording drain timed out; the saved prefix may be incomplete: {path}
 status_preview_failed = Preview stopped (raw recording is independent): {e}
-status_preview_paused = Paused; logs received during the pause are not saved
+status_preview_paused = Preview paused. Recording continues on disk.
 status_preview_resumed = Resumed
 
 # goto status
@@ -178,3 +178,53 @@ status_goto_filtered = Line {n} is hidden by the current filter
 status_ctrl_click = Ctrl+click, selected={n}
 status_shift_click = Shift+click, selected={n}
 selected_n = Selected {n}
+
+query_label = Query
+query_example = tag:OkHttp level:WARN -message:heartbeat   ·   Ctrl/Cmd+F
+query_help = Enter to apply. Ctrl+Space for suggestions. Fields include package, process, framework, age, tag, message, line, pid, tid, uid, domain, level, is. Use - to exclude, ~: for regex and =: for exact text. Spaces mean AND, repeated positive keys mean OR.
+query_apply = Apply
+query_clear = Clear query
+query_star = Toggle favorite
+query_history = History
+query_favorites = Favorites
+query_forget = Clear history
+query_invalid = Invalid query. Previous filter remains active.
+stop_to_switch = Stop capture before switching platforms
+pick_target = Select one online device
+need_app = Choose app for mine
+pick_app = Choose app
+app_search = Search packages or bundles
+tool_failed = No valid device data
+no_apps = No applications found
+command_done = Command finished
+all_apps = All apps
+load_apps = Refresh apps
+tools = Device tools
+prev_stack = Previous frame  Alt+Up
+next_stack = Next frame  Alt+Down
+no_stack = No stack frames in this view
+detail = Line details
+reconnect = Reconnect
+reconnect_hint = Retry the same target on disconnect. Starts a new recording and may replay buffered logs.
+device_info = Device info
+battery = Battery
+processes = Processes
+app_info = App info
+force_stop = Force stop
+force_stop_confirm = Confirm stop
+cancel_action = Cancel
+copy_result = Copy output
+new_tab = New tab
+split = Split right
+single = Single view
+close_tab = Close active tab
+tab_busy = Waiting for recording and export
+tab_error = Save failed. Close anyway?
+tab_close_anyway = Close anyway
+tab_retry = Keep open
+switch_focus = Activate tab
+suggest = Suggest
+preview_cache = Preview cache
+clear_query_tip = Use Ctrl+Space for suggestions. Enter applies the query.
+compact = Compact
+extra_filters = Filters

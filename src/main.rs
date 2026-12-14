@@ -53,11 +53,11 @@ fn main() -> eframe::Result<()> {
         "HALogcat",
         native_options,
         Box::new(move |cc| {
-            Ok(Box::new(app::App::new(
+            Ok(Box::new(app::Workspace::new(app::App::new(
                 cc,
                 cfg.clone(),
                 initial_file.clone(),
-            )))
+            ))))
         }),
     )
 }

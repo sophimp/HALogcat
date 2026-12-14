@@ -106,13 +106,13 @@ impl Default for ViewConfig {
         Self {
             platform: String::new(),
             font_size: 13.0,
-            columns: [50.0, 50.0, 100.0, 20.0, 50.0, 50.0, 50.0, 100.0, 0.0, 600.0],
+            columns: [50.0, 50.0, 100.0, 56.0, 50.0, 50.0, 50.0, 100.0, 0.0, 600.0],
             columns_visible: None,
             hidden_columns: BTreeMap::new(),
             encoding: "utf-8".into(),
             font: String::new(),
             lang: "auto".into(),
-            theme: "light".into(),
+            theme: "dark".into(),
         }
     }
 }
@@ -153,6 +153,9 @@ impl ViewConfig {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FiltersConfig {
+    pub query: String,
+    pub history: Vec<String>,
+    pub favorites: Vec<String>,
     pub find: String,
     pub remove: String,
     pub highlight: String,
@@ -177,19 +180,19 @@ pub struct ColorsConfig {
 
 impl Default for ColorsConfig {
     fn default() -> Self {
-        Self::light_defaults()
+        Self::dark_defaults()
     }
 }
 
 impl ColorsConfig {
     pub fn light_defaults() -> Self {
         Self {
-            level_v: "0x000000".into(),
-            level_d: "0x0000AA".into(),
-            level_i: "0x009A00".into(),
-            level_w: "0xFF9A00".into(),
-            level_e: "0xFF0000".into(),
-            level_f: "0xFF0000".into(),
+            level_v: "0x475569".into(),
+            level_d: "0x175BA8".into(),
+            level_i: "0x203044".into(),
+            level_w: "0x8F5500".into(),
+            level_e: "0xC02F3B".into(),
+            level_f: "0xAB2377".into(),
             highlights: vec!["0xFFFF00".into()],
         }
     }
@@ -214,13 +217,13 @@ impl ColorsConfig {
 
     pub fn dark_defaults() -> Self {
         Self {
-            level_v: "0x888888".into(),
-            level_d: "0x5599FF".into(),
-            level_i: "0x48B048".into(),
-            level_w: "0xFFBB33".into(),
-            level_e: "0xFF5555".into(),
-            level_f: "0xFF55FF".into(),
-            highlights: vec!["0x665500".into()],
+            level_v: "0x9BA8B8".into(),
+            level_d: "0x87BFFF".into(),
+            level_i: "0xD7DEE8".into(),
+            level_w: "0xFFC46B".into(),
+            level_e: "0xFF8888".into(),
+            level_f: "0xFF9BCD".into(),
+            highlights: vec!["0x6D5421".into()],
         }
     }
 }
@@ -230,6 +233,8 @@ use crate::transport::{self, Transport};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeviceConfig {
+    /// Per-platform (command, device) restored when switching log sources.
+    pub selections: BTreeMap<String, (String, String)>,
     /// Legacy command lists accepted from older configs. New configs keep
     /// commands with their platform; these are never serialized.
     #[serde(default, skip_serializing)]
@@ -252,6 +257,7 @@ pub struct DeviceConfig {
 impl Default for DeviceConfig {
     fn default() -> Self {
         Self {
+            selections: BTreeMap::new(),
             adb_commands: transport::default_commands(Transport::Adb),
             hdc_commands: transport::default_commands(Transport::Hdc),
             adb_path: None,
@@ -1102,10 +1108,10 @@ fn parse_properties(text: &str) -> std::collections::HashMap<String, String> {
 /// an allocation (or drive a loop) from an untrusted file.
 const MAX_IMPORTED_ENTRIES: usize = 1000;
 
-/// Look for HALogcat.ini + siblings in `dir`; if present, produce a new Config
+/// Look for LogFilter.ini + siblings in `dir`; if present, produce a new Config
 /// mirroring the Java Properties values. Missing keys keep Config defaults.
 pub fn import_from_ini(dir: &std::path::Path) -> Option<Config> {
-    let main = dir.join("HALogcat.ini");
+    let main = dir.join("LogFilter.ini");
     if !main.exists() {
         return None;
     }
@@ -1138,7 +1144,7 @@ pub fn import_from_ini(dir: &std::path::Path) -> Option<Config> {
         }
     }
 
-    if let Ok(text) = std::fs::read_to_string(dir.join("HALogcatColor.ini")) {
+    if let Ok(text) = std::fs::read_to_string(dir.join("LogFilterColor.ini")) {
         let p = parse_properties(&text);
         for (java_key, dst) in [
             ("INI_COLOR_0", &mut cfg.colors.level_v),
@@ -1171,7 +1177,7 @@ pub fn import_from_ini(dir: &std::path::Path) -> Option<Config> {
         }
     }
 
-    if let Ok(text) = std::fs::read_to_string(dir.join("HALogcatCmd.ini")) {
+    if let Ok(text) = std::fs::read_to_string(dir.join("LogFilterCmd.ini")) {
         let p = parse_properties(&text);
         let count: usize = p
             .get("CMD_COUNT")
@@ -1185,7 +1191,7 @@ pub fn import_from_ini(dir: &std::path::Path) -> Option<Config> {
                 }
             }
             if !cmds.is_empty() {
-                // The old C++ HALogcat predates HarmonyOS, so its command list is
+                // The old C++ LogFilter predates HarmonyOS, so its command list is
                 // all adb commands.
                 cfg.device.adb_commands = cmds;
             }
@@ -1339,7 +1345,7 @@ mod tests {
 
         let (cfg, unreadable, missing) = load_raw_at(&path);
         assert!(!missing);
-        assert_eq!(cfg.view.theme, "light", "unreadable config uses defaults");
+        assert_eq!(cfg.view.theme, "dark", "unreadable config uses defaults");
         let unreadable = unreadable.expect("invalid UTF-8 must be reported as unreadable");
         assert_eq!(unreadable.path, path);
         assert!(unreadable.error.to_lowercase().contains("utf-8"));
@@ -1402,14 +1408,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lf_ini_counts_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("HALogcat.ini"), "INI_WIDTH=800\n").unwrap();
+        std::fs::write(dir.join("LogFilter.ini"), "INI_WIDTH=800\n").unwrap();
         std::fs::write(
-            dir.join("HALogcatColor.ini"),
+            dir.join("LogFilterColor.ini"),
             "INI_HIGILIGHT_COUNT=4000000000\nINI_HIGILIGHT_0=alpha\n",
         )
         .unwrap();
         std::fs::write(
-            dir.join("HALogcatCmd.ini"),
+            dir.join("LogFilterCmd.ini"),
             "CMD_COUNT=4000000000\nCMD_0=logcat -v threadtime\n",
         )
         .unwrap();
@@ -1437,7 +1443,7 @@ mod tests {
     fn ini_migration_reads_main_ini() {
         let dir = tempdir_new();
         std::fs::write(
-            dir.join("HALogcat.ini"),
+            dir.join("LogFilter.ini"),
             "INI_WIDTH=1200\nINI_HEIGHT=800\nWORD_FIND=hello\nINI_COMUMN_0=42\n",
         )
         .unwrap();

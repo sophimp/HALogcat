@@ -439,6 +439,17 @@ impl CaptureSession {
             omitted: state.preview_omitted,
         }
     }
+    /// A broken connector is retryable, a failure to persist captured bytes is not.
+    pub fn retryable(&self) -> bool {
+        self.close_state().finished
+            && self.state.exit_recording_error.is_none()
+            && self
+                .state
+                .recording
+                .iter()
+                .chain(&self.state.previous_recordings)
+                .all(|r| r.error.lock_recover().is_none())
+    }
     pub fn close_state(&self) -> CloseState {
         let state = &self.state;
         CloseState {

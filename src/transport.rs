@@ -55,6 +55,8 @@ pub enum ListFormat {
     Table,
     /// One device id per line.
     Lines,
+    /// Machine-readable Flutter SDK device list.
+    Flutter,
 }
 
 /// Everything needed to enumerate devices and execute a command. New connectors
@@ -66,6 +68,9 @@ pub struct TransportConfig {
     /// Fixed arguments inserted before the device selector.
     #[serde(default)]
     pub args: Vec<String>,
+    /// Separate discovery tool (e.g. idevice_id alongside idevicesyslog).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_bin: Option<String>,
     pub list_args: Vec<String>,
     pub device_flag: String,
     pub list_format: ListFormat,
@@ -90,6 +95,7 @@ impl From<Transport> for TransportConfig {
             Transport::Adb => Self {
                 bin: "adb".into(),
                 args: Vec::new(),
+                list_bin: None,
                 list_args: vec!["devices".into()],
                 device_flag: "-s".into(),
                 list_format: ListFormat::Table,
@@ -99,6 +105,7 @@ impl From<Transport> for TransportConfig {
             Transport::Hdc => Self {
                 bin: "hdc".into(),
                 args: Vec::new(),
+                list_bin: None,
                 list_args: vec!["list".into(), "targets".into()],
                 device_flag: "-t".into(),
                 list_format: ListFormat::Lines,
@@ -116,10 +123,7 @@ impl From<&TransportConfig> for TransportConfig {
 }
 
 pub fn default_transports() -> std::collections::BTreeMap<String, TransportConfig> {
-    std::collections::BTreeMap::from([
-        ("adb".into(), Transport::Adb.into()),
-        ("hdc".into(), Transport::Hdc.into()),
-    ])
+    crate::config::bundled().transports.clone()
 }
 
 /// A command shipped in the legacy command dropdown, tagged with its preset
@@ -300,6 +304,18 @@ pub fn binary_path(
             let candidate = PathBuf::from(local).join("Android/Sdk/platform-tools/adb.exe");
             if candidate.exists() {
                 return Ok(candidate);
+            }
+        }
+    }
+    #[cfg(windows)]
+    if config.bin == "flutter" {
+        // CreateProcess does not use PATHEXT to resolve the SDK batch wrapper.
+        if let Some(path) = std::env::var_os("PATH") {
+            if let Some(script) = std::env::split_paths(&path)
+                .map(|dir| dir.join("flutter.bat"))
+                .find(|p| p.is_file())
+            {
+                return Ok(script);
             }
         }
     }
@@ -499,12 +515,78 @@ pub fn list_devices(
     transport: impl Into<TransportConfig>,
     override_path: Option<&str>,
 ) -> Result<Vec<String>> {
-    let config = transport.into();
+    let mut config = transport.into();
+    if let Some(list_bin) = config.list_bin.take() {
+        config.bin = list_bin;
+        config.args.clear();
+    }
+    let text = bounded_command(
+        &config,
+        override_path,
+        &config.list_args,
+        device_list_limits(),
+    )?;
+    Ok(match config.list_format {
+        ListFormat::Table => parse_device_lines(&text, &config.list_ignore_prefixes),
+        ListFormat::Lines => parse_device_ids(&text, &config.list_ignore_prefixes),
+        ListFormat::Flutter => flutter_devices(&text)?,
+    })
+}
+
+fn flutter_devices(text: &str) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct Device {
+        id: String,
+        #[serde(rename = "targetPlatform")]
+        platform: String,
+    }
+    // A newly installed SDK may print a banner before the JSON array.
+    let json = text.trim_start();
+    let json = if json.starts_with('[') {
+        json
+    } else {
+        json.split_once("\n[")
+            .map_or(json, |(prefix, _)| &json[prefix.len() + 1..])
+    };
+    let devices: Vec<Device> = serde_json::from_str(json.trim())
+        .map_err(|e| anyhow!("Invalid Flutter device list: {e}"))?;
+    Ok(devices
+        .into_iter()
+        .filter(|d| d.platform.starts_with("android") || d.platform == "ios")
+        .filter(|d| valid_flutter_id(&d.id))
+        .map(|d| d.id)
+        .collect())
+}
+
+fn valid_flutter_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-[]".contains(&b))
+}
+
+/// Run a finite device command off the UI thread, retaining the probe's timeout,
+/// output cap, exit checks and pipe cleanup. Never pass a host shell string.
+pub fn device_output(config: &TransportConfig, serial: &str, args: &[String]) -> Result<String> {
+    if serial.is_empty() || serial.starts_with('-') || serial.chars().any(char::is_whitespace) {
+        return Err(anyhow!("Select an online device"));
+    }
+    let mut argv = vec![config.device_flag.clone(), serial.to_owned()];
+    argv.extend_from_slice(args);
+    bounded_command(config, None, &argv, device_list_limits())
+}
+
+fn bounded_command(
+    config: &TransportConfig,
+    override_path: Option<&str>,
+    args: &[String],
+    (timeout, max_output): (std::time::Duration, usize),
+) -> Result<String> {
     let bin = config.bin.clone();
-    let (timeout, max_output) = device_list_limits();
-    let mut command = transport_command(&config, override_path)?;
+    let mut command = transport_command(config, override_path)?;
     command
-        .args(&config.list_args)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -616,7 +698,7 @@ pub fn list_devices(
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(anyhow!(
             "{bin} {} exited with {:?}: {}",
-            config.list_args.join(" "),
+            args.join(" "),
             status.code(),
             stderr.trim()
         ));
@@ -628,15 +710,9 @@ pub fn list_devices(
             .iter()
             .any(|prefix| line.starts_with(prefix))
     }) {
-        return Err(anyhow!(
-            "{bin} {} failed: {line}",
-            config.list_args.join(" ")
-        ));
+        return Err(anyhow!("{bin} {} failed: {line}", args.join(" ")));
     }
-    Ok(match config.list_format {
-        ListFormat::Table => parse_device_lines(&text, &config.list_ignore_prefixes),
-        ListFormat::Lines => parse_device_ids(&text, &config.list_ignore_prefixes),
-    })
+    Ok(text.into_owned())
 }
 
 fn parse_device_ids(text: &str, ignore_prefixes: &[String]) -> Vec<String> {
@@ -855,8 +931,7 @@ impl CaptureJob {
         if resumed {
             Ok(())
         } else {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
+            Err(std::io::Error::other(
                 "failed to resume suspended connector thread",
             ))
         }
@@ -927,10 +1002,7 @@ impl ChildGuard {
     fn attach_job(&mut self) -> std::io::Result<()> {
         match (&self.job, &mut self.child) {
             (Some(job), Some(child)) => job.attach(child),
-            _ => Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "capture job ownership is incomplete",
-            )),
+            _ => Err(std::io::Error::other("capture job ownership is incomplete")),
         }
     }
 }
@@ -1269,6 +1341,9 @@ impl Session {
         epoch: u64,
     ) -> Result<Self> {
         let transport = transport.into();
+        if transport.list_format == ListFormat::Flutter && !device.is_some_and(valid_flutter_id) {
+            return Err(anyhow!("Select an Android or iOS device for Flutter logs"));
+        }
         let mut command = transport_command(&transport, override_path)?;
         if let Some(d) = device {
             command.arg(&transport.device_flag).arg(d);
@@ -1379,8 +1454,8 @@ impl Session {
                 match output {
                     Output::Recording(writer) => {
                         // Disk I/O is the only backpressure on the device pipe.
-                        // Filters and rendering never gate this path. Pause keeps
-                        // reading stdout but Writer deliberately skips disk writes.
+                        // Pause freezes the preview while the writer continues
+                        // to persist the raw stream independently of the UI.
                         let state = writer.state.clone();
                         writer.record(stdout);
                         let error = state.error.lock_recover().clone();
@@ -1511,9 +1586,8 @@ impl Session {
     }
 
     pub fn set_paused(&self, p: bool) {
-        // Pausing stops *recording*, not *reading*: the reader thread never
-        // parks, it keeps draining the pipe so the device's logd does not
-        // rotate logs away while we hold them back from disk.
+        // Pipe reads continue. Disk-backed capture gates only its preview,
+        // while a channel-only session discards lines during a pause.
         self.paused.store(p, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -1790,6 +1864,7 @@ mod tests {
                 .to_string_lossy()
                 .into_owned(),
             args: Vec::new(),
+            list_bin: None,
             list_args: vec![
                 "--exact".into(),
                 format!("transport::tests::{test_name}"),
@@ -2021,6 +2096,7 @@ mod tests {
         let config = TransportConfig {
             bin: "/bin/echo".into(),
             args: vec!["--fixed".into()],
+            list_bin: None,
             list_args: vec!["list-targets".into()],
             device_flag: "--device".into(),
             list_format: ListFormat::Lines,
@@ -2158,28 +2234,6 @@ mod tests {
         assert_eq!(output.status.code(), Some(127));
         assert!(String::from_utf8_lossy(&output.stderr).contains("neither hilog nor hilogcat"));
         std::fs::remove_dir(dir).unwrap();
-    }
-
-    #[test]
-    fn hdc_presets_resolve_device_tools_without_reusing_hilogcat_flags() {
-        for cmd in default_commands(Transport::Hdc) {
-            let args = device_command_args(Transport::Hdc, &cmd).unwrap();
-            assert_eq!(args[0], "shell");
-            assert!(args[1].contains(&format!("exec {cmd};")));
-            assert!(args[1].contains("exec hilogcat;"));
-            assert!(!args[1].contains("exec hilogcat -"));
-            if cmd.contains("-D") {
-                assert!(args[1].contains("domain preset not supported"));
-            }
-        }
-        assert_eq!(
-            device_command_args(Transport::Hdc, "shell echo custom").unwrap(),
-            ["shell", "echo", "custom"]
-        );
-        assert_eq!(
-            device_command_args(Transport::Adb, "logcat -v threadtime").unwrap(),
-            ["logcat", "-v", "threadtime"]
-        );
     }
 
     #[test]
@@ -2465,17 +2519,6 @@ mod tests {
         assert_eq!(device_serial("DEF456 (offline)"), "DEF456");
     }
 
-    #[test]
-    fn parse_hdc_targets_lists_keys_and_handles_empty() {
-        // Real hdc emits CRLF line endings and prints `[Empty]` with no device.
-        assert_eq!(parse_hdc_targets("[Empty]\r\n"), Vec::<String>::new());
-        assert_eq!(
-            parse_hdc_targets("key123\r\nabc-def\r\n"),
-            vec!["key123".to_string(), "abc-def".to_string()]
-        );
-        assert_eq!(parse_hdc_targets("  \n key1 \n"), vec!["key1".to_string()]);
-    }
-
     /// End-to-end check against a real hdc binary. Ignored by default; run with:
     /// `HDC_BIN=/path/to/hdc LD_LIBRARY_PATH=/path/to/hdc-libs \
     ///  cargo test -- --ignored real_hdc_list_devices --nocapture`
@@ -2542,16 +2585,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn transport_binary_list_args_and_device_flag() {
-        assert_eq!(Transport::Adb.binary(), "adb");
-        assert_eq!(Transport::Hdc.binary(), "hdc");
-        assert_eq!(Transport::Adb.device_flag(), "-s");
-        assert_eq!(Transport::Hdc.device_flag(), "-t");
-        assert_eq!(Transport::Adb.list_args(), ["devices"]);
-        assert_eq!(Transport::Hdc.list_args(), ["list", "targets"]);
-    }
-
     /// A configured binary path must be honoured or reported, never silently
     /// replaced by whatever `adb` happens to be on PATH: that would be a
     /// different server with a different set of visible devices, and a typo
@@ -2577,30 +2610,6 @@ mod tests {
                 err.to_string().contains("not a runnable file"),
                 "unexpected error for {bad:?}: {err}"
             );
-        }
-    }
-
-    /// `shlex::split` returns None exactly when the command is not valid shell
-    /// syntax. The old whitespace-split fallback passed the literal quote
-    /// through as argv, so `-s "My Tag` filtered on the tag `"My` and the user
-    /// saw only "session ended".
-    #[test]
-    fn an_unbalanced_quote_in_the_command_is_refused() {
-        let (tx, _rx) = log_channel();
-        let result = Session::start(
-            Transport::Adb,
-            Some("/bin/sh"),
-            None,
-            "-c 'logcat -s \"My Tag",
-            tx,
-            1,
-        );
-        match result {
-            Ok(_) => panic!("an unbalanced quote must not be split on whitespace"),
-            Err(e) => assert!(
-                e.to_string().contains("unbalanced quotes"),
-                "unexpected error: {e}"
-            ),
         }
     }
 
@@ -3045,6 +3054,121 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod connector_tests {
+    use super::*;
+
+    #[test]
+    fn optional_connectors_use_explicit_mobile_targets() {
+        let cfg = default_transports();
+        assert_eq!(cfg["ios"].list_bin.as_deref(), Some("idevice_id"));
+        assert_eq!(cfg["ios"].bin, "idevicesyslog");
+        assert_eq!(cfg["ios"].device_flag, "-u");
+        assert_eq!(cfg["flutter"].device_flag, "-d");
+        assert_eq!(
+            flutter_devices(
+                r#"Welcome to Flutter!
+[
+ {"id":"emulator-5554","targetPlatform":"android-x64"},
+ {"id":"windows","targetPlatform":"windows-x64"},
+ {"id":"chrome","targetPlatform":"web-javascript"},
+ {"id":"127.0.0.1:5555","targetPlatform":"android-arm64"},
+ {"id":"AA-001","targetPlatform":"ios"},
+ {"id":"-v","targetPlatform":"ios"}
+]"#
+            )
+            .unwrap(),
+            ["emulator-5554", "127.0.0.1:5555", "AA-001"]
+        );
+        assert!(flutter_devices("unavailable").is_err());
+        assert!(flutter_devices("[]").unwrap().is_empty());
+        assert!(!valid_flutter_id("some device & echo"));
+    }
+
+    #[test]
+    fn device_tools_limit_output_and_reject_invalid_targets() {
+        // Use libtest's listing mode as a portable, deterministic connector.
+        let config = TransportConfig {
+            bin: std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            device_flag: "--list".into(),
+            ..Default::default()
+        };
+        for invalid in ["", "-s", "a b"] {
+            assert!(device_output(&config, invalid, &[]).is_err());
+        }
+        let result = with_device_list_limits(std::time::Duration::from_secs(5), 16, || {
+            device_output(&config, "test", &[])
+        });
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("output limit exceeded"));
+    }
+
+    #[test]
+    fn parse_hdc_targets_lists_keys_and_handles_empty() {
+        // Real hdc emits CRLF line endings and prints `[Empty]` with no device.
+        assert_eq!(parse_hdc_targets("[Empty]\r\n"), Vec::<String>::new());
+        assert_eq!(
+            parse_hdc_targets("key123\r\nabc-def\r\n"),
+            vec!["key123".to_string(), "abc-def".to_string()]
+        );
+        assert_eq!(parse_hdc_targets("  \n key1 \n"), vec!["key1".to_string()]);
+    }
+
+    #[test]
+    fn transport_binary_list_args_and_device_flag() {
+        assert_eq!(Transport::Adb.binary(), "adb");
+        assert_eq!(Transport::Hdc.binary(), "hdc");
+        assert_eq!(Transport::Adb.device_flag(), "-s");
+        assert_eq!(Transport::Hdc.device_flag(), "-t");
+        assert_eq!(Transport::Adb.list_args(), ["devices"]);
+        assert_eq!(Transport::Hdc.list_args(), ["list", "targets"]);
+    }
+
+    #[test]
+    fn hdc_presets_resolve_device_tools_without_reusing_hilogcat_flags() {
+        for cmd in default_commands(Transport::Hdc) {
+            let args = device_command_args(Transport::Hdc, &cmd).unwrap();
+            assert_eq!(args[0], "shell");
+            assert!(args[1].contains(&format!("exec {cmd};")));
+            assert!(args[1].contains("exec hilogcat;"));
+            assert!(!args[1].contains("exec hilogcat -"));
+            if cmd.contains("-D") {
+                assert!(args[1].contains("domain preset not supported"));
+            }
+        }
+        assert_eq!(
+            device_command_args(Transport::Hdc, "shell echo custom").unwrap(),
+            ["shell", "echo", "custom"]
+        );
+        assert_eq!(
+            device_command_args(Transport::Adb, "logcat -v threadtime").unwrap(),
+            ["logcat", "-v", "threadtime"]
+        );
+    }
+
+    /// `shlex::split` returns None exactly when the command is not valid shell
+    /// syntax. The old whitespace-split fallback passed the literal quote
+    /// through as argv, so `-s "My Tag` filtered on the tag `"My` and the user
+    /// saw only "session ended".
+    #[test]
+    fn an_unbalanced_quote_in_the_command_is_refused() {
+        let (tx, _rx) = log_channel();
+        let result = Session::start(Transport::Adb, None, None, "-c 'logcat -s \"My Tag", tx, 1);
+        match result {
+            Ok(_) => panic!("an unbalanced quote must not be split on whitespace"),
+            Err(e) => assert!(
+                e.to_string().contains("unbalanced quotes"),
+                "unexpected error: {e}"
+            ),
+        }
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
@@ -3145,7 +3269,7 @@ mod windows_tests {
     #[ignore = "spawned by the Windows process-tree regression test"]
     fn helper_windows_connector() {
         let pid_path = std::env::var_os(HELPER_PID_ENV).expect("helper pid path is configured");
-        let descendant = Command::new(std::env::current_exe().unwrap())
+        let mut descendant = Command::new(std::env::current_exe().unwrap())
             .args(helper_args("helper_windows_descendant"))
             .spawn()
             .unwrap();
@@ -3154,7 +3278,7 @@ mod windows_tests {
             format!("{}\n{}\n", std::process::id(), descendant.id()),
         )
         .unwrap();
-        thread::sleep(std::time::Duration::from_secs(30));
+        descendant.wait().unwrap();
     }
 
     #[test]
@@ -3180,6 +3304,7 @@ mod windows_tests {
         let config = TransportConfig {
             bin: exe.to_string_lossy().into_owned(),
             args: helper_args("helper_windows_connector"),
+            list_bin: None,
             list_args: Vec::new(),
             device_flag: "-s".into(),
             list_format: ListFormat::Lines,

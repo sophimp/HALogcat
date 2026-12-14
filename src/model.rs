@@ -460,7 +460,10 @@ mod tests {
         m.filtered = vec![0, 1, 2, 3];
         m.bookmarks = [0, 2, 3].into();
         let generation = m.source_generation;
-        let target = m.entries[2..].iter().map(LogEntry::estimated_bytes).sum();
+        let target = m.entries[2..]
+            .iter()
+            .map(LogEntry::estimated_bytes)
+            .sum::<u64>();
         assert_eq!(m.evict_to(target), 2);
         assert_eq!(m.filtered, [0, 1]);
         assert_eq!(m.bookmarks, [0, 1].into());
@@ -484,7 +487,7 @@ mod tests {
         assert_eq!(m.error_lines, [0, 1, 2]);
         assert_eq!(
             m.estimated_bytes,
-            m.entries.iter().map(LogEntry::estimated_bytes).sum()
+            m.entries.iter().map(LogEntry::estimated_bytes).sum::<u64>()
         );
     }
 

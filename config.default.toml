@@ -27,6 +27,26 @@ list_format = "lines"
 stdout_error_prefixes = ["[Fail]"]
 list_ignore_prefixes = ["[Empty]"]
 
+# Optional tools are started only for the selected source.
+[transport.ios]
+bin = "idevicesyslog"
+list_bin = "idevice_id"
+args = []
+list_args = ["-l"]
+device_flag = "-u"
+list_format = "lines"
+stdout_error_prefixes = ["ERROR:"]
+list_ignore_prefixes = []
+
+[transport.flutter]
+bin = "flutter"
+args = []
+list_args = ["devices", "--machine"]
+device_flag = "-d"
+list_format = "flutter"
+stdout_error_prefixes = []
+list_ignore_prefixes = []
+
 [platform.android]
 name = "Android"
 transport = "adb"
@@ -131,4 +151,28 @@ cmd = "shell hilogcat"
 columns = ["date", "time", "pid", "tid", "level", "domain", "tag", "message"]
 patterns = [
     '^(?P<date>\d{2}-\d{2})\s+(?P<time>\d{2}:\d{2}:\d{2}\.\d{3,9})\s+(?P<pid>\d+)\s+(?P<tid>\d+)\s+(?P<level>[VDIWEFA])\s+(?P<domain>(?:[A-Z][0-9A-Fa-f]{4,}|[0-9][0-9A-Fa-f]{4,}))/(?P<tag>[^:]+?):\s?(?P<message>.*)$',
+]
+
+[platform.ios]
+name = "iOS"
+transport = "ios"
+
+[[platform.ios.commands]]
+cmd = "--no-colors -x"
+columns = ["date", "time", "pid", "process", "level", "tag", "message"]
+patterns = [
+    # Dec 14 15:42:00.123456 Runner(Flutter)[123] <Notice>: flutter: hello
+    '^(?P<date>[A-Za-z]{3}\s+\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)\s+(?P<process>[^(\[]+?)(?:\((?P<tag>.*?)\))?\[(?P<pid>\d+)\]\s+<(?P<level>\w+)>:\s?(?P<message>.*)$',
+]
+
+[platform.sdk_flutter]
+name = "Flutter SDK"
+transport = "flutter"
+
+[[platform.sdk_flutter.commands]]
+cmd = "logs"
+columns = ["time", "pid", "level", "tag", "message"]
+patterns = [
+    '^(?:(?P<date>\d{2}-\d{2})\s+(?P<time>\d{2}:\d{2}:\d{2}\.\d+)\s+)?(?P<level>[VDIWEFA])/(?P<tag>[^()]+?)\(\s*(?P<pid>\d+)\s*\):\s?(?P<message>.*)$',
+    '^(?P<tag>flutter):\s?(?P<message>.*)$',
 ]

@@ -1007,15 +1007,7 @@ mod parse_hint_independence {
 
 /// The bundled, human-editable configuration is the single source of default rules.
 pub fn default_platforms() -> std::collections::BTreeMap<String, crate::platform::PlatformConfig> {
-    static DEFAULTS: OnceLock<std::collections::BTreeMap<String, crate::platform::PlatformConfig>> =
-        OnceLock::new();
-    DEFAULTS
-        .get_or_init(|| {
-            toml::from_str::<crate::config::Config>(include_str!("../config.default.toml"))
-                .expect("bundled platform configuration must be valid")
-                .platforms
-        })
-        .clone()
+    crate::config::bundled().platforms.clone()
 }
 
 // The legacy parser's capture names remain internal; its patterns come from the

@@ -306,6 +306,14 @@ pub fn config_path() -> Option<PathBuf> {
 pub fn fonts_dir() -> Option<PathBuf> {
     Some(config_dir()?.join("fonts"))
 }
+pub(crate) fn bundled() -> &'static Config {
+    static DEFAULT: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
+    DEFAULT.get_or_init(|| {
+        toml::from_str(include_str!("../config.default.toml"))
+            .expect("bundled configuration must be valid")
+    })
+}
+
 pub fn ensure_transports(cfg: &mut Config) {
     // Migrate legacy path fields into *defaults*, then let an explicitly
     // configured [transport.NAME] win. Applying them to cfg.transports after

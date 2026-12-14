@@ -266,10 +266,10 @@ fn parse_level(text: &str) -> Option<LevelMask> {
     match text.to_ascii_uppercase().as_str() {
         "V" | "VERBOSE" | "TRACE" => Some(LevelMask::V),
         "D" | "DEBUG" => Some(LevelMask::D),
-        "I" | "INFO" | "INFORMATION" => Some(LevelMask::I),
+        "I" | "INFO" | "NOTICE" | "DEFAULT" | "INFORMATION" => Some(LevelMask::I),
         "W" | "WARN" | "WARNING" => Some(LevelMask::W),
         "E" | "ERROR" => Some(LevelMask::E),
-        "F" | "FATAL" | "A" | "ASSERT" | "CRITICAL" => Some(LevelMask::F),
+        "F" | "FATAL" | "FAULT" | "A" | "ASSERT" | "CRITICAL" => Some(LevelMask::F),
         _ => None,
     }
 }

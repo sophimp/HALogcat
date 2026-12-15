@@ -12,7 +12,7 @@
 
 验证期间 Android 已通过 TCP 连接，鸿蒙 USB 离线。未对真实设备执行端口切换、配对、断开或拔线测试。未在 Linux 和 macOS 运行。本次支持 IPv4。实际可用方式取决于设备系统、调试权限、局域网和 ADB / HDC 版本。
 
-模拟测试在独立临时目录编译连接器，校验命令参数、标准输入、在线状态与目标选择。复现命令为 `cargo test --locked wifi_mock_connectors -- --ignored --nocapture`。详细步骤见 [无线调试说明](README_zh.md)。
+模拟测试在独立临时目录编译连接器，校验命令参数、标准输入、在线状态与目标选择。复现命令为 `cargo test --locked wifi_mock_connectors -- --ignored --nocapture`。详细步骤见 [无线调试说明](README.md)。
 
 ## HALogcat 0.7.0 移动端日志接入与验收
 
@@ -35,7 +35,7 @@ cargo test --locked -- flutter ios_syslog optional_connectors
 cargo test --locked mobile_connector_smoke_test -- --ignored --nocapture
 ```
 
-模拟测试用 rustc 将 `tests/fixtures/mobile_connector.rs` 编译到独立临时目录，运行完成后清理。真实环境的工具设置与筛选示例见 [中文说明](README_zh.md)。
+模拟测试用 rustc 将 `tests/fixtures/mobile_connector.rs` 编译到独立临时目录，运行完成后清理。真实环境的工具设置与筛选示例见 [中文说明](README.md)。
 
 ## HALogcat 0.6.0 核心体验计划与验收
 

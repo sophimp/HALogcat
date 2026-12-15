@@ -64,7 +64,7 @@ try {
     cargo.exe build --locked --release --target $target --target-dir $build
     if ($LASTEXITCODE -ne 0) { throw 'HALogcat release build failed.' }
     Copy-Item -LiteralPath "$build\$target\release\halogcat.exe" -Destination "$bundle\HALogcat.exe"
-    foreach ($file in @('LICENSE','README.md','README_zh.md','config.default.toml','PLAN.md')) {
+    foreach ($file in @('LICENSE','README.md','README_en.md','config.default.toml','PLAN.md')) {
         Copy-Item -LiteralPath (Join-Path $root $file) -Destination $bundle
     }
     New-Item -ItemType File -Path "$bundle\portable.flag" | Out-Null
